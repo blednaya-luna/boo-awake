@@ -1,0 +1,14 @@
+# Claude Code notes (kept local, not published)
+CLAUDE.md
+CLAUDE.local.md
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Build output
+/awake
+/boo
+*.dSYM/
+
+# macOS
+.DS_Store

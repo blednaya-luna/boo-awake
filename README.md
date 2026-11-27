@@ -1,0 +1,110 @@
+# boo
+
+**English** · [Русский](README.ru.md)
+
+A tiny ghost that keeps your Mac awake.
+
+`boo` runs `caffeinate` for as long as you need and shows an animated ASCII ghost in your
+terminal while it does. Press `q` and your Mac can sleep again.
+
+<!-- TODO: demo GIF -->
+
+> The repository is called `boo-awake`; the command is just `boo`.
+
+## Usage
+
+```bash
+boo            # stay awake until you press q
+boo 90         # 90 minutes
+boo 45m        # also: 2h, 1h30m, 30s
+```
+
+Quit with `q`, `Esc` or `Ctrl+C`. Sleep is allowed again the moment `boo` exits.
+
+When a timer runs out, `caffeinate` stops right away, but the ghost stays on screen: it
+turns to face you, closes its eyes and starts snoring `z z Z` until you press `q`. That way
+you can see that the timer ended and your Mac is free to sleep.
+
+## Install
+
+With Homebrew:
+
+```bash
+brew install blednaya-luna/tap/boo-awake
+```
+
+Or build from source (needs Xcode or the Command Line Tools, Swift 5.10+):
+
+```bash
+git clone https://github.com/blednaya-luna/boo-awake.git
+cd boo-awake
+swiftc -O -swift-version 5 boo.swift -o boo
+mv boo ~/.local/bin/    # or anywhere on your PATH
+```
+
+## Requirements
+
+- **macOS.** `boo` uses the built-in `/usr/bin/caffeinate`. On other systems it still
+  runs, but only as an animation.
+- **A terminal with 24-bit color.** Ghostty, iTerm2, WezTerm, kitty and Alacritty all work.
+  The ghost's volume and shimmer come entirely from color, so without truecolor it looks
+  flat.
+
+## What it keeps awake
+
+`boo` runs `caffeinate -dims` tied to its own process: the display, the system, and the
+disk stay awake. If `boo` exits or crashes, `caffeinate` goes with it, so it never keeps
+your Mac awake by accident.
+
+Closing the lid still puts a MacBook to sleep. `caffeinate` cannot prevent that.
+
+## How it works
+
+The whole thing is one Swift file with no dependencies. It uses about 5% of one CPU core
+at 60 FPS, and drops to 20 FPS once the ghost is asleep.
+
+### Staying awake
+
+`boo` starts `caffeinate -dims -w <its own pid>`, so `caffeinate` exits as soon as `boo`
+does, even after a crash. With a timer, `caffeinate` also gets `-t` as a safety net, and
+`boo` stops it the moment the time is up.
+
+### Drawing the ghost
+
+The ghost isn't a sprite. Its body, eyes and mouth are signed distance functions
+(positive means inside the body, or inside a hole for the face), evaluated for every
+terminal cell on every frame.
+
+- **Soft edges.** A smoothstep on the distance gives about one cell of anti-aliasing.
+- **Glyphs.** `$` fills the body and `@` sits along the edges and around the eyes and
+  mouth. Lighter characters from the ramp appear only on the anti-aliased edge. Volume,
+  shimmer and the light sweep come from 24-bit color, not from the choice of glyph.
+- **Expressions.** A face switch blends the hole distances of the two faces over half a
+  second, so one expression morphs into the next instead of popping.
+- **Head turn.** Eyes, mouth and blush are placed on a sphere by longitude and squeezed
+  by the cosine as the head turns. The side turning away gets darker, and the wavy tail
+  lags a little behind.
+- **Outline.** A blue ring of `+ = * x` runs at a fixed distance from the body. Its
+  thickness is measured along the surface normal (a finite-difference gradient), so it
+  stays about one cell thick on curves as well as on straight edges.
+- **Stars** drift in the background but are never drawn inside the ghost or in the gap
+  between the body and the outline.
+- **No flicker.** Frames go to the alternate screen with the cursor hidden and use
+  synchronized output (`ESC[?2026h … ESC[?2026l`), so the terminal shows only complete
+  frames. The terminal title is saved, set to `boo` and restored on exit.
+
+### Faces
+
+Every 6 seconds the ghost switches between four faces: `o o` (small oval eyes and an
+"o" mouth, with blinking), `^ ^`, `> <` and heart eyes. The last three smile and blush
+lightly.
+
+Some faces were tried and dropped because they looked odd in motion at terminal
+resolution: surprised, winks (`o ^`, `o -`), closed eyes `- -` (kept only for the sleeping
+ghost), a cat mouth (`ω`, `:3`) and a tongue. Other characters (owl, cat, jellyfish,
+slime, bat) didn't make it either. The ghost stays.
+
+## Credits
+
+Inspired by the ghost on [ghostty.org](https://ghostty.org). This is a fan project and is
+not affiliated with Ghostty.
