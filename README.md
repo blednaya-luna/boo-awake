@@ -14,10 +14,11 @@ terminal while it does. Press `q` and your Mac can sleep again.
 ## Usage
 
 ```bash
-boo            # stay awake until you press q
-boo 90         # 90 minutes
-boo 45m        # also: 2h, 1h30m, 30s; up to 7 days
-boo --help     # usage; boo --version prints the version
+boo               # stay awake until you press q
+boo 90            # 90 minutes
+boo 45m           # also: 2h, 1h30m, 30s; up to 7 days
+boo --color=256   # pick a color mode, see Colors below
+boo --help        # usage; boo --version prints the version
 ```
 
 Quit with `q`, `Esc` or `Ctrl+C`. Sleep is allowed again the moment `boo` exits. For more
@@ -26,6 +27,19 @@ than 7 days, run `boo` without a timer.
 When a timer runs out, `caffeinate` stops right away, but the ghost stays on screen: it
 turns to face you, closes its eyes and starts snoring `z z Z` until you press `q`. That way
 you can see that the timer ended and your Mac is free to sleep.
+
+### Colors
+
+`boo` has three color modes:
+
+- `full`: 24-bit color, the way the ghost is meant to look.
+- `256`: the nearest colors from the standard 256-color palette. The blue-to-violet
+  shimmer gets a little banded.
+- `mono`: no color at all, only characters. The blush is drawn as `/////` on the cheeks.
+
+By default `boo` picks `mono` if `NO_COLOR` is set, otherwise `full` if `COLORTERM` is
+`truecolor` or `24bit`, otherwise `256`. To choose by hand, pass `--color=full`,
+`--color=256` or `--color=mono`.
 
 ## Install
 
@@ -47,9 +61,9 @@ mv boo ~/.local/bin/    # or anywhere on your PATH
 ## Requirements
 
 - **macOS.** `boo` uses the built-in `/usr/bin/caffeinate`.
-- **A terminal with 24-bit color.** Ghostty, iTerm2, WezTerm, kitty and Alacritty support it.
-  The ghost's volume and shimmer come entirely from color, so without truecolor it looks
-  flat.
+- **A terminal with 24-bit color, ideally.** Ghostty, iTerm2, WezTerm, kitty and Alacritty
+  support it. The ghost's volume and shimmer come mostly from color; other terminals get
+  256 colors (see [Colors](#colors)).
 
 ## What it keeps awake
 

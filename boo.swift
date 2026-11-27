@@ -14,6 +14,10 @@ usage:
   boo 90           stay awake for 90 minutes
   boo 2h           also: 45m, 1h30m, 30s; up to 7 days
   boo --version    print the version
+
+options:
+  --color=MODE     full (24-bit), 256 or mono (no color). By default: mono if NO_COLOR
+                   is set, otherwise full if COLORTERM is truecolor or 24bit, otherwise 256.
 """
 
 // MARK: - Tuning
@@ -101,6 +105,12 @@ let OUTLINE_PATTERN = Wave(u: 9, v: 7, speed: 2)
 let OUTLINE_PULSE = Wave(u: 4, v: -3, speed: 2)
 let OUTLINE_PULSE_RANGE = (base: 0.85, depth: 0.15)
 let STATUS_GRAY = 244                 // xterm 256-color palette index
+let MONO_BLUSH = (threshold: 0.3, char: UInt32(UInt8(ascii: "/")))  // blush hatching without color
+
+// The xterm 256-color palette: a 6x6x6 color cube from index 16, then 24 grays from 232
+let XTERM_CUBE_LEVELS = [0, 95, 135, 175, 215, 255]
+let XTERM_CUBE_START = 16
+let XTERM_GRAYS = (start: 232, count: 24, first: 8, step: 10)
 
 // Stars
 let CELLS_PER_STAR = 110
@@ -134,6 +144,7 @@ let CLEAR = "\(ESC)[2J"
 let RESET = "\(ESC)[0m"
 let RESET_NEWLINE = Array("\(RESET)\n".utf8)
 let TRUECOLOR_PREFIX = Array("\(ESC)[38;2;".utf8)
+let PALETTE_PREFIX = Array("\(ESC)[38;5;".utf8)
 let STATUS_COLOR = Array("\(ESC)[38;5;\(STATUS_GRAY)m".utf8)
 let SYNC_BEGIN = Array("\(ESC)[?2026h".utf8)  // synchronized output: no half-drawn frames
 let SYNC_END = Array("\(ESC)[?2026l".utf8)
@@ -347,13 +358,45 @@ func pose(_ t: Double, asleepFor ending: Double?) -> Pose {
     buf.append(zero + UInt8(n % 10))
 }
 
-/// Packs a color into the key used to skip repeated color codes. Dropping the two low
-/// bits lets neighbouring cells share a code, which cuts the bytes written per frame.
-@inline(__always) func colorKey(_ r: Int, _ g: Int, _ b: Int) -> Int {
-    return ((r & ~3) << 16) | ((g & ~3) << 8) | (b & ~3)
+enum ColorMode: String {
+    case full, palette256 = "256", mono
 }
 
-@inline(__always) func appendColor(_ buf: inout [UInt8], _ key: Int) {
+/// The nearest color in the xterm 256-color palette, from the cube or the gray ramp.
+func xterm256(_ r: Int, _ g: Int, _ b: Int) -> Int {
+    func nearestLevel(_ c: Int) -> Int {
+        let levels = XTERM_CUBE_LEVELS
+        return levels.indices.min { abs(levels[$0] - c) < abs(levels[$1] - c) }!
+    }
+    func distance(_ x: Int, _ y: Int, _ z: Int) -> Int {
+        return (x - r) * (x - r) + (y - g) * (y - g) + (z - b) * (z - b)
+    }
+    let qr = nearestLevel(r), qg = nearestLevel(g), qb = nearestLevel(b)
+    let cube = distance(XTERM_CUBE_LEVELS[qr], XTERM_CUBE_LEVELS[qg], XTERM_CUBE_LEVELS[qb])
+    let avg = (r + g + b) / 3
+    let gi = max(0, min(XTERM_GRAYS.count - 1,
+                        (avg - XTERM_GRAYS.first + XTERM_GRAYS.step / 2) / XTERM_GRAYS.step))
+    let gray = XTERM_GRAYS.first + gi * XTERM_GRAYS.step
+    if distance(gray, gray, gray) < cube { return XTERM_GRAYS.start + gi }
+    return XTERM_CUBE_START + 36 * qr + 6 * qg + qb
+}
+
+/// The key used to skip repeated color codes, or -1 for no color. In full color, dropping
+/// the two low bits lets neighbouring cells share a code, which cuts the bytes per frame.
+@inline(__always) func colorKey(_ r: Int, _ g: Int, _ b: Int, _ mode: ColorMode) -> Int {
+    switch mode {
+    case .full: return ((r & ~3) << 16) | ((g & ~3) << 8) | (b & ~3)
+    case .palette256: return xterm256(r, g, b)
+    case .mono: return -1
+    }
+}
+
+@inline(__always) func appendColor(_ buf: inout [UInt8], _ key: Int, _ mode: ColorMode) {
+    if mode == .palette256 {
+        buf.append(contentsOf: PALETTE_PREFIX)
+        appendInt(&buf, key); buf.append(UInt8(ascii: "m"))
+        return
+    }
     buf.append(contentsOf: TRUECOLOR_PREFIX)
     appendInt(&buf, (key >> 16) & 0xFF); buf.append(UInt8(ascii: ";"))
     appendInt(&buf, (key >> 8) & 0xFF); buf.append(UInt8(ascii: ";"))
@@ -407,7 +450,7 @@ func makeStars(_ cols: Int, _ rows: Int) -> [Star] {
 // MARK: - Render one frame
 
 func render(_ buf: inout [UInt8], _ cols: Int, _ rows: Int, _ t: Double, _ dt: Double,
-            _ stars: inout [Star], _ status: String, _ ending: Double?) {
+            _ stars: inout [Star], _ status: String, _ ending: Double?, _ mode: ColorMode) {
     let h = rows - 1
     buf.append(contentsOf: HOME)
 
@@ -480,7 +523,8 @@ func render(_ buf: inout [UInt8], _ cols: Int, _ rows: Int, _ t: Double, _ dt: D
                         let val = min(1.0, (LIGHT.base + LIGHT.shimmer * shimmer + LIGHT.sweep * sweep)
                                       * side) * cov
                         let ri = max(1, min(RAMP.count - 1, Int(val * Double(RAMP.count))))
-                        ch = UInt32(RAMP[ri])
+                        ch = mode == .mono && g.pink > MONO_BLUSH.threshold
+                            ? MONO_BLUSH.char : UInt32(RAMP[ri])
                         let hue = unitWave(HUE_SHIFT.phase(u, v, t))
                         let br = (BRIGHTNESS.base + BRIGHTNESS.gain * val)
                             * (EDGE_DIMMING.base + EDGE_DIMMING.gain * cov)
@@ -492,7 +536,7 @@ func render(_ buf: inout [UInt8], _ cols: Int, _ rows: Int, _ t: Double, _ dt: D
                         key = colorKey(
                             channel(BODY_BLUE.r, BODY_VIOLET.r, SWEEP_TINT.r, BLUSH_TINT.r),
                             channel(BODY_BLUE.g, BODY_VIOLET.g, SWEEP_TINT.g, BLUSH_TINT.g),
-                            channel(BODY_BLUE.b, BODY_VIOLET.b, SWEEP_TINT.b, BLUSH_TINT.b))
+                            channel(BODY_BLUE.b, BODY_VIOLET.b, SWEEP_TINT.b, BLUSH_TINT.b), mode)
                     } else if g.body > -OUTLINE_REACH && g.body < -FACE_REACH {
                         // Measure the ring along the surface normal so it stays about one cell
                         // thick on curves as well as on straight edges.
@@ -508,7 +552,7 @@ func render(_ buf: inout [UInt8], _ cols: Int, _ rows: Int, _ t: Double, _ dt: D
                                 + OUTLINE_PULSE_RANGE.depth * sin(OUTLINE_PULSE.phase(u, v, t))
                             ch = UInt32(OUTLINE_CHARS[k])
                             key = colorKey(Int(OUTLINE_BLUE.r * pulse), Int(OUTLINE_BLUE.g * pulse),
-                                           Int(OUTLINE_BLUE.b * pulse))
+                                           Int(OUTLINE_BLUE.b * pulse), mode)
                         }
                     }
                     near = g.body > -OUTLINE_GAP - STAR_CLEARANCE
@@ -516,14 +560,14 @@ func render(_ buf: inout [UInt8], _ cols: Int, _ rows: Int, _ t: Double, _ dt: D
                 let idx = y * cols + x
                 if zCh[idx] != 0 {
                     ch = UInt32(zCh[idx])
-                    key = colorKey(zGray[idx], zGray[idx], 255)
+                    key = colorKey(zGray[idx], zGray[idx], 255, mode)
                 } else if ch == SPACE && !near && skyCh[idx] != 0 {
                     ch = STAR_CHARS[skyCh[idx]]
                     let gray = skyGray[idx]
-                    key = colorKey(gray, gray, min(255, gray + STAR_BLUE_TINT))
+                    key = colorKey(gray, gray, min(255, gray + STAR_BLUE_TINT), mode)
                 }
                 if key >= 0 && key != last {
-                    appendColor(&buf, key)
+                    appendColor(&buf, key, mode)
                     last = key
                 }
                 appendScalar(&buf, ch)
@@ -539,7 +583,7 @@ func render(_ buf: inout [UInt8], _ cols: Int, _ rows: Int, _ t: Double, _ dt: D
     var line = Array(repeating: Character(" "), count: pad) + chars
     if line.count > cols { line = Array(line.prefix(cols)) }
     if line.count < cols { line += Array(repeating: Character(" "), count: cols - line.count) }
-    buf.append(contentsOf: STATUS_COLOR)
+    if mode != .mono { buf.append(contentsOf: STATUS_COLOR) }
     buf.append(contentsOf: Array(String(line).utf8))
     buf.append(contentsOf: Array(RESET.utf8))
 }
@@ -668,31 +712,45 @@ func quitRequested() -> Bool {
 
 // MARK: - Main
 
-let args = Array(CommandLine.arguments.dropFirst())
-switch args.first {
-case "-h", "--help":
-    print(USAGE)
-    exit(0)
-case "-v", "--version":
-    print("boo \(VERSION)")
-    exit(0)
-default:
-    break
+/// Follows https://no-color.org: NO_COLOR wins over everything but the --color flag.
+func detectColorMode(_ env: [String: String]) -> ColorMode {
+    if let noColor = env["NO_COLOR"], !noColor.isEmpty { return .mono }
+    if let ct = env["COLORTERM"]?.lowercased(), ct == "truecolor" || ct == "24bit" { return .full }
+    return .palette256
 }
 
-if args.count > 1 {
-    fail("expected one duration, got \(args.count) arguments (see boo --help)")
-}
-var duration: Int? = nil
-if let first = args.first {
-    if first.hasPrefix("-") {
-        fail("unknown option '\(first)' (see boo --help)")
+var durationArg: String? = nil
+var chosenMode: ColorMode? = nil
+for arg in CommandLine.arguments.dropFirst() {
+    switch arg {
+    case "-h", "--help":
+        print(USAGE)
+        exit(0)
+    case "-v", "--version":
+        print("boo \(VERSION)")
+        exit(0)
+    case _ where arg.hasPrefix("--color="):
+        let value = String(arg.dropFirst("--color=".count))
+        guard let m = ColorMode(rawValue: value) else {
+            fail("unknown color mode '\(value)'; use --color=full, --color=256 or --color=mono")
+        }
+        chosenMode = m
+    case _ where arg.hasPrefix("-"):
+        fail("unknown option '\(arg)' (see boo --help)")
+    default:
+        if durationArg != nil { fail("expected one duration (see boo --help)") }
+        durationArg = arg
     }
-    guard let d = parseDuration(first), d > 0 else {
-        fail("can't read duration '\(first)' (try 90, 45m, 2h, 1h30m)")
+}
+let colorMode = chosenMode ?? detectColorMode(ProcessInfo.processInfo.environment)
+
+var duration: Int? = nil
+if let arg = durationArg {
+    guard let d = parseDuration(arg), d > 0 else {
+        fail("can't read duration '\(arg)' (try 90, 45m, 2h, 1h30m)")
     }
     if d > MAX_DURATION {
-        fail("'\(first)' is longer than 7 days; to stay awake with no time limit, run boo without a timer")
+        fail("'\(arg)' is longer than 7 days; to stay awake with no time limit, run boo without a timer")
     }
     duration = d
 }
@@ -762,7 +820,7 @@ mainLoop: while quitFlag == 0 {
 
     buf.removeAll(keepingCapacity: true)
     buf.append(contentsOf: SYNC_BEGIN)
-    render(&buf, size.0, size.1, t, dt, &stars, status, ending)
+    render(&buf, size.0, size.1, t, dt, &stars, status, ending, colorMode)
     buf.append(contentsOf: SYNC_END)
     writeAll(buf)
 
