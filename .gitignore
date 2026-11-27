@@ -1,18 +1,6 @@
-# Claude Code notes (kept local, not published)
-CLAUDE.md
-CLAUDE.local.md
-
-# Claude Code local settings
-.claude/settings.local.json
-
-# Build output
-/awake
+# Binary from the build command in the README
 /boo
-*.dSYM/
 
-# macOS
-.DS_Store
-
-# Demo recording intermediates
+# Intermediates of docs/make-demo.sh
 docs/demo-raw.mp4
 docs/demo.unopt.gif

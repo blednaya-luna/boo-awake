@@ -1,11 +1,6 @@
 // boo — a tiny ghost that keeps your Mac awake (caffeinate) while it floats in the terminal.
 //
 // build:  swiftc -O -swift-version 5 boo.swift -o boo
-//
-// usage:
-//   boo              stay awake until you press q / Ctrl+C
-//   boo 90           stay awake for 90 minutes
-//   boo 2h           also: 45m, 1h30m, 30s
 
 import Foundation
 
@@ -21,17 +16,132 @@ usage:
   boo --version    print the version
 """
 
-// MARK: - Config
+// MARK: - Tuning
+//
+// The ghost is drawn in its own coordinates: u runs left to right over [-U_EXTENT, U_EXTENT],
+// v runs top to bottom over [-V_EXTENT, V_EXTENT]. Distances below are in these units.
+// Shapes of the individual eyes and mouths stay as literals in their functions.
 
-let RAMP: [UInt8] = Array(" .:-=+*o#%&@$".utf8)
-let OUTLINE_CHARS: [UInt8] = Array("+=*x+=+*".utf8)
-let STAR_CHARS: [UInt32] = [0x20, 0x2E, 0xB7, 0x2B, 0x2A]  // " " "." "·" "+" "*"
+// Timing, in seconds
 let FPS = 60.0
-let SLEEP_FPS = 20.0       // sleeping ghost: save battery
+let SLEEP_FPS = 20.0                  // a sleeping ghost barely moves, so save battery
+let FACE_PERIOD = 6.0
+let FACE_MORPH = 0.5
+let FALL_ASLEEP = 0.9
+let BLINK_PERIOD = 4.3
+let BLINK_LENGTH = 0.2
+let BLINK_DEPTH = 0.9                 // 1 would shut the eyes completely
+let CAFFEINATE_TIMEOUT_MARGIN = 9     // caffeinate -t backstop, in case boo is frozen
+
+// Motion
+let BOB = (amplitude: 0.07, speed: 1.6)
+let SWAY = (amplitude: 0.05, speed: 0.7)
+let HEAD_TURN = (angle: 0.4, speed: 0.33, snap: 2.5)  // higher snap: faster turn, longer hold
+let SLEEP_BOB_DAMPING = 0.8
+
+// Layout, in terminal cells
+let MIN_SCENE = (cols: 12, rows: 8)   // smaller windows get only the status line
+let GHOST_ROWS = (min: 8, max: 30, margin: 6)
+let GHOST_MIN_ROWS_NARROW = 4
+let GHOST_SIDE_MARGIN = 2
+let CELL_ASPECT = 2.1                 // cells are about twice as tall as they are wide
+let U_EXTENT = 1.05
+let V_EXTENT = 1.1
+let OUTLINE_SEARCH = (cols: 7, rows: 4)
+
+// Body and head
+let HEAD_RADIUS = 0.78
+let HEAD_TURN_NARROWING = 0.04
+let HEAD_CENTER_V = -0.15
+let TAIL_LAG = 0.08
+let HEM = (v: 0.93, amplitude: 0.12, waves: 8.0, speed: 4.0)
+
+// Face, placed on a sphere so it can turn with the head
 let FACE_SCALE = 1.3
-let OUTLINE_GAP = 0.15     // distance from body to the outline ring
-let ENDING_LEN = 4.0       // seconds of "falling asleep" after the timer runs out
-let PERIOD = 6.0           // seconds per expression
+let FACE_SPHERE_RADIUS = 0.8
+let MIN_FEATURE_SQUEEZE = 0.22
+let EYES = (longitude: 0.42, v: -0.24)
+let MOUTH_V = 0.2
+let BLUSH = (longitude: 0.66, v: 0.0, width: 0.12, height: 0.06)
+
+// Edges
+let EDGE_SOFTNESS = 2.4               // divided by the ghost width: a bit over one cell
+let HOLE_EDGE_SCALE = 0.8             // face holes get a slightly crisper edge than the body
+let MIN_COVERAGE = 0.04
+let FACE_REACH = 0.05                 // farther outside the body there is no face to draw
+let OUTLINE_GAP = 0.15
+let OUTLINE_REACH = 0.3
+let STAR_CLEARANCE = 0.08             // keeps stars out of the gap between body and outline
+let GRADIENT_STEP = 0.01
+
+// Light and color
+struct RGB { let r, g, b: Double }
+
+struct Wave {
+    let u, v, speed: Double
+    @inline(__always) func phase(_ u: Double, _ v: Double, _ t: Double) -> Double {
+        return u * self.u + v * self.v + t * speed
+    }
+}
+
+let LIGHT = (base: 0.64, shimmer: 0.18, sweep: 0.3, turnShade: 0.3)
+let BRIGHTNESS = (base: 0.55, gain: 0.45)
+let EDGE_DIMMING = (base: 0.45, gain: 0.55)
+let SHIMMER = Wave(u: 3.1, v: 2.3, speed: -2.5)
+let HUE_SHIFT = Wave(u: 1.0, v: 1.5, speed: 0.8)
+let SWEEP = (speed: 0.7, range: 4.0, slant: 0.6, sharpness: 6.0)
+let BODY_BLUE = RGB(r: 90, g: 140, b: 255)
+let BODY_VIOLET = RGB(r: 200, g: 120, b: 255)
+let SWEEP_TINT = RGB(r: 60, g: 80, b: 0)
+let BLUSH_TINT = RGB(r: 140, g: -40, b: -60)
+let OUTLINE_BLUE = RGB(r: 70, g: 95, b: 245)
+let OUTLINE_PATTERN = Wave(u: 9, v: 7, speed: 2)
+let OUTLINE_PULSE = Wave(u: 4, v: -3, speed: 2)
+let OUTLINE_PULSE_RANGE = (base: 0.85, depth: 0.15)
+let STATUS_GRAY = 244                 // xterm 256-color palette index
+
+// Stars
+let CELLS_PER_STAR = 110
+let MIN_STARS = 8
+let STAR_SPEED = 0.004...0.02         // screen widths per second
+let STAR_TWINKLE_SPEED = 2.5
+let STAR_GRAY = (base: 60.0, range: 120.0)
+let STAR_BLUE_TINT = 40
+
+// z z Z while asleep
+let Z_DELAY = 1.0
+let Z_STAGGER = 0.6
+let Z_CYCLE = 4.0
+let Z_FADE = 3.0
+let Z_DRIFT = (cols: 4.0, rows: 1.0)  // per second
+let Z_STEP = (cols: 3.0, rows: 1.0)   // between the three letters
+let Z_ANCHOR = (u: 0.85, v: -0.8)     // top right of the head
+let Z_GRAY = (base: 120.0, range: 135.0)
+
+// Glyphs
+let RAMP: [UInt8] = Array(" .:-=+*o#%&@$".utf8)         // dark to bright
+let OUTLINE_CHARS: [UInt8] = Array("+=*x+=+*".utf8)
+let STAR_CHARS: [UInt32] = [0x20, 0x2E, 0xB7, 0x2B, 0x2A]  // " . · + *", dim to bright
+let Z_CHARS: [UInt8] = Array("zzZ".utf8)
+let SPACE: UInt32 = 0x20
+
+// Terminal
+let ESC = "\u{1B}"
+let HOME = Array("\(ESC)[H".utf8)
+let CLEAR = "\(ESC)[2J"
+let RESET = "\(ESC)[0m"
+let RESET_NEWLINE = Array("\(RESET)\n".utf8)
+let TRUECOLOR_PREFIX = Array("\(ESC)[38;2;".utf8)
+let STATUS_COLOR = Array("\(ESC)[38;5;\(STATUS_GRAY)m".utf8)
+let SYNC_BEGIN = Array("\(ESC)[?2026h".utf8)  // synchronized output: no half-drawn frames
+let SYNC_END = Array("\(ESC)[?2026l".utf8)
+let ENTER_SCREEN = "\(ESC)[?1049h\(ESC)[?25l"
+let LEAVE_SCREEN = "\(RESET)\(ESC)[?25h\(ESC)[?1049l"
+let PUSH_TITLE = "\(ESC)[22;0t"
+let POP_TITLE = "\(ESC)[23;0t"
+let QUIT_KEYS: Set<UInt8> = [UInt8(ascii: "q"), UInt8(ascii: "Q"), 0x1B]
+let DEFAULT_TERM_SIZE = (cols: 80, rows: 24)
+let FRAME_BUFFER_CAPACITY = 1 << 20
 
 // MARK: - Math helpers
 
@@ -50,11 +160,12 @@ let PERIOD = 6.0           // seconds per expression
     return r < 0 ? r + m : r
 }
 
-@inline(__always) func floorDiv(_ a: Int, _ b: Int) -> Int {
-    return Int((Double(a) / Double(b)).rounded(.down))
+/// A sine wave remapped to 0...1.
+@inline(__always) func unitWave(_ x: Double) -> Double {
+    return 0.5 + 0.5 * sin(x)
 }
 
-/// Approx. signed distance into an ellipse (positive = inside).
+/// Approximate signed distance into an ellipse (positive = inside).
 @inline(__always) func ellD(_ u: Double, _ v: Double, _ cx: Double, _ cy: Double,
                             _ rx: Double, _ ry: Double) -> Double {
     let k = hypot((u - cx) / rx, (v - cy) / ry)
@@ -70,27 +181,27 @@ let PERIOD = 6.0           // seconds per expression
 
 // MARK: - Face parts (signed distance, positive = hole)
 
-typealias Part = (Double, Double, Double) -> Double  // (lu, lv, blink-or-time)
+typealias Part = (_ lu: Double, _ lv: Double, _ blinkOrTime: Double) -> Double
 
 func eyeOval(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {
     return ellD(lu, lv, 0, 0, 0.1, max(0.02, 0.15 * blink))
 }
 
-func eyeHappy(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {  // ^
+func eyeHappy(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {
     let d = 0.035 - abs(hypot(lu, lv - 0.08) - 0.12)
     return min(d, 0.02 - lv)
 }
 
-func eyeGt(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {  // >
+func eyeGt(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {
     let d = min(segD(lu, lv, -0.09, -0.11, 0.09, 0.0), segD(lu, lv, -0.09, 0.11, 0.09, 0.0))
     return 0.035 - d
 }
 
-func eyeLt(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {  // <
+func eyeLt(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {
     return eyeGt(-lu, lv, blink)
 }
 
-func eyeClosed(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {  // -
+func eyeClosed(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {
     return min(0.035 - abs(lv - 0.02), 0.16 - abs(lu))
 }
 
@@ -115,89 +226,137 @@ func mouthSmallSmile(_ lu: Double, _ lv: Double, _ t: Double) -> Double {
 }
 
 struct Face {
-    let el: Part
-    let er: Part
+    let leftEye: Part
+    let rightEye: Part
     let mouth: Part
     let blush: Double
-    let front: Bool  // look straight at the viewer and hold still
 }
 
 let FACES: [Face] = [
-    Face(el: eyeOval, er: eyeOval, mouth: mouthO, blush: 0.0, front: false),       // neutral
-    Face(el: eyeHappy, er: eyeHappy, mouth: mouthSmile, blush: 0.5, front: false), // ^ ^
-    Face(el: eyeGt, er: eyeLt, mouth: mouthSmile, blush: 0.5, front: false),       // > <
-    Face(el: eyeHeart, er: eyeHeart, mouth: mouthSmile, blush: 0.5, front: false), // hearts
+    Face(leftEye: eyeOval, rightEye: eyeOval, mouth: mouthO, blush: 0.0),
+    Face(leftEye: eyeHappy, rightEye: eyeHappy, mouth: mouthSmile, blush: 0.5),
+    Face(leftEye: eyeGt, rightEye: eyeLt, mouth: mouthSmile, blush: 0.5),
+    Face(leftEye: eyeHeart, rightEye: eyeHeart, mouth: mouthSmile, blush: 0.5),
 ]
-let SLEEP_FACE = Face(el: eyeClosed, er: eyeClosed, mouth: mouthSmallSmile, blush: 0.0, front: true)
+let SLEEP_FACE = Face(leftEye: eyeClosed, rightEye: eyeClosed, mouth: mouthSmallSmile, blush: 0.0)
 
-/// Local coords of a face feature painted on the head 'sphere' at longitude phi.
-@inline(__always) func feat(_ u: Double, _ v: Double, _ phi: Double, _ ey: Double,
-                            _ theta: Double) -> (Double, Double) {
+/// Local coordinates of a face feature painted on the head sphere at longitude phi.
+/// Features squeeze as they turn away, which is what makes the head look round.
+@inline(__always) func feature(_ u: Double, _ v: Double, _ phi: Double, _ fv: Double,
+                               _ theta: Double) -> (Double, Double) {
     let a = phi + theta
-    let sx = max(0.22, cos(a))
-    return ((u - 0.8 * sin(a)) / sx / FACE_SCALE, (v - ey) / FACE_SCALE)
+    let squeeze = max(MIN_FEATURE_SQUEEZE, cos(a))
+    return ((u - FACE_SPHERE_RADIUS * sin(a)) / squeeze / FACE_SCALE, (v - fv) / FACE_SCALE)
 }
 
 func face(_ u: Double, _ v: Double, _ t: Double, _ blink: Double, _ theta: Double,
           _ f: Face) -> (holes: Double, pink: Double) {
-    let l = feat(u, v, -0.42, -0.24, theta)
-    let r = feat(u, v, 0.42, -0.24, theta)
-    let m = feat(u, v, 0.0, 0.2, theta)
-    let holes = FACE_SCALE * max(f.el(l.0, l.1, blink), f.er(r.0, r.1, blink), f.mouth(m.0, m.1, t))
-    var b = 0.0
+    let l = feature(u, v, -EYES.longitude, EYES.v, theta)
+    let r = feature(u, v, EYES.longitude, EYES.v, theta)
+    let m = feature(u, v, 0.0, MOUTH_V, theta)
+    let holes = FACE_SCALE * max(f.leftEye(l.0, l.1, blink), f.rightEye(r.0, r.1, blink),
+                                 f.mouth(m.0, m.1, t))
+    var pink = 0.0
     if f.blush > 0 {
-        let c1 = feat(u, v, -0.66, 0.0, theta), c2 = feat(u, v, 0.66, 0.0, theta)
-        let a1 = c1.0 / 0.12, d1 = c1.1 / 0.06, a2 = c2.0 / 0.12, d2 = c2.1 / 0.06
-        b = exp(-(a1 * a1 + d1 * d1)) + exp(-(a2 * a2 + d2 * d2))
+        let c1 = feature(u, v, -BLUSH.longitude, BLUSH.v, theta)
+        let c2 = feature(u, v, BLUSH.longitude, BLUSH.v, theta)
+        let a1 = c1.0 / BLUSH.width, d1 = c1.1 / BLUSH.height
+        let a2 = c2.0 / BLUSH.width, d2 = c2.1 / BLUSH.height
+        pink = exp(-(a1 * a1 + d1 * d1)) + exp(-(a2 * a2 + d2 * d2))
     }
-    return (holes, b * f.blush)
+    return (holes, pink * f.blush)
 }
 
 /// Signed distance to the ghost silhouette. Positive = inside.
 @inline(__always) func bodyD(_ u: Double, _ v: Double, _ t: Double, _ theta: Double) -> Double {
-    let r = 0.78 - 0.04 * abs(sin(theta)), cy = -0.15
-    if v < cy {
-        return r - hypot(u, v - cy)
+    let r = HEAD_RADIUS - HEAD_TURN_NARROWING * abs(sin(theta))
+    if v < HEAD_CENTER_V {
+        return r - hypot(u, v - HEAD_CENTER_V)
     }
-    let ub = u + 0.08 * sin(theta) * (v - cy)  // tail lags behind the turn
-    let bottom = 0.93 + 0.12 * sin(ub * 8.0 - t * 4.0)
+    let ub = u + TAIL_LAG * sin(theta) * (v - HEAD_CENTER_V)
+    let bottom = HEM.v + HEM.amplitude * sin(ub * HEM.waves - t * HEM.speed)
     return min(r - abs(ub), bottom - v)
 }
 
-func ghost(_ u: Double, _ v: Double, _ t: Double, _ blink: Double, _ theta: Double,
-           _ fa: Face, _ fb: Face, _ mix: Double) -> (body: Double, holes: Double, pink: Double) {
-    let body = bodyD(u, v, t, theta)
-    if body < -0.05 {
+func ghost(_ u: Double, _ v: Double, _ t: Double, _ p: Pose) -> (body: Double, holes: Double,
+                                                                   pink: Double) {
+    let body = bodyD(u, v, t, p.theta)
+    if body < -FACE_REACH {
         return (body, -1.0, 0.0)
     }
-    let a = face(u, v, t, blink, theta, fa)
-    if mix > 0 {
-        let b = face(u, v, t, blink, theta, fb)
-        return (body, a.holes + (b.holes - a.holes) * mix, a.pink + (b.pink - a.pink) * mix)
+    let a = face(u, v, t, p.blink, p.theta, p.faceA)
+    if p.mix > 0 {
+        let b = face(u, v, t, p.blink, p.theta, p.faceB)
+        return (body, a.holes + (b.holes - a.holes) * p.mix, a.pink + (b.pink - a.pink) * p.mix)
     }
     return (body, a.holes, a.pink)
+}
+
+// MARK: - Pose
+
+struct Pose {
+    var theta: Double       // head turn
+    var bob: Double
+    var sway: Double
+    var blink: Double       // eye openness, 1 = open
+    var faceA: Face
+    var faceB: Face
+    var mix: Double         // 0 = faceA, 1 = faceB
+}
+
+/// Where the ghost is and what it looks like at time t; `asleepFor` is the time since
+/// the timer ended, if it has.
+func pose(_ t: Double, asleepFor ending: Double?) -> Pose {
+    let bt = posmod(t, BLINK_PERIOD)
+    let half = BLINK_LENGTH / 2
+    let blink = bt < BLINK_LENGTH ? 1.0 - BLINK_DEPTH * max(0.0, 1.0 - abs(bt - half) / half) : 1.0
+    // tanh flattens the sine: look one way, hold, turn, hold
+    let theta = HEAD_TURN.angle * tanh(HEAD_TURN.snap * sin(t * HEAD_TURN.speed))
+        / tanh(HEAD_TURN.snap)
+    let i = Int(t / FACE_PERIOD)
+    var p = Pose(theta: theta,
+                 bob: BOB.amplitude * sin(t * BOB.speed),
+                 sway: SWAY.amplitude * sin(t * SWAY.speed),
+                 blink: blink,
+                 faceA: FACES[i % FACES.count],
+                 faceB: FACES[(i + 1) % FACES.count],
+                 mix: smooth(FACE_PERIOD - FACE_MORPH, FACE_PERIOD, posmod(t, FACE_PERIOD)))
+    var asleep = 0.0
+    if let e = ending {
+        asleep = smooth(0.0, FALL_ASLEEP, e)
+        p.faceB = SLEEP_FACE
+        p.mix = asleep
+    }
+    // falling asleep also turns the ghost to face the viewer and calms it down
+    p.theta *= 1.0 - asleep
+    p.bob *= 1.0 - SLEEP_BOB_DAMPING * asleep
+    p.sway *= 1.0 - asleep
+    return p
 }
 
 // MARK: - Output buffer helpers
 
 @inline(__always) func appendInt(_ buf: inout [UInt8], _ n: Int) {
-    if n >= 100 { buf.append(UInt8(48 + n / 100)) }
-    if n >= 10 { buf.append(UInt8(48 + (n / 10) % 10)) }
-    buf.append(UInt8(48 + n % 10))
+    let zero = UInt8(ascii: "0")
+    if n >= 100 { buf.append(zero + UInt8(n / 100)) }
+    if n >= 10 { buf.append(zero + UInt8((n / 10) % 10)) }
+    buf.append(zero + UInt8(n % 10))
 }
 
-/// Truecolor foreground; returns the packed key used to skip repeated codes.
+/// Packs a color into the key used to skip repeated color codes. Dropping the two low
+/// bits lets neighbouring cells share a code, which cuts the bytes written per frame.
 @inline(__always) func colorKey(_ r: Int, _ g: Int, _ b: Int) -> Int {
     return ((r & ~3) << 16) | ((g & ~3) << 8) | (b & ~3)
 }
 
 @inline(__always) func appendColor(_ buf: inout [UInt8], _ key: Int) {
-    buf.append(contentsOf: [0x1B, 0x5B, 0x33, 0x38, 0x3B, 0x32, 0x3B])  // ESC[38;2;
-    appendInt(&buf, (key >> 16) & 0xFF); buf.append(0x3B)
-    appendInt(&buf, (key >> 8) & 0xFF); buf.append(0x3B)
-    appendInt(&buf, key & 0xFF); buf.append(0x6D)
+    buf.append(contentsOf: TRUECOLOR_PREFIX)
+    appendInt(&buf, (key >> 16) & 0xFF); buf.append(UInt8(ascii: ";"))
+    appendInt(&buf, (key >> 8) & 0xFF); buf.append(UInt8(ascii: ";"))
+    appendInt(&buf, key & 0xFF); buf.append(UInt8(ascii: "m"))
 }
 
+/// UTF-8 for the one- and two-byte characters boo draws.
 @inline(__always) func appendScalar(_ buf: inout [UInt8], _ c: UInt32) {
     if c < 0x80 {
         buf.append(UInt8(c))
@@ -233,10 +392,10 @@ func writeStr(_ s: String) { writeAll(Array(s.utf8)) }
 struct Star { var x: Double; var y: Double; var speed: Double; var phase: Double }
 
 func makeStars(_ cols: Int, _ rows: Int) -> [Star] {
-    let n = max(8, cols * rows / 110)
+    let n = max(MIN_STARS, cols * rows / CELLS_PER_STAR)
     return (0..<n).map { _ in
         Star(x: Double.random(in: 0..<1), y: Double.random(in: 0..<1),
-             speed: Double.random(in: 0.004...0.02), phase: Double.random(in: 0...6.3))
+             speed: Double.random(in: STAR_SPEED), phase: Double.random(in: 0...(2 * .pi)))
     }
 }
 
@@ -245,129 +404,118 @@ func makeStars(_ cols: Int, _ rows: Int) -> [Star] {
 func render(_ buf: inout [UInt8], _ cols: Int, _ rows: Int, _ t: Double, _ dt: Double,
             _ stars: inout [Star], _ status: String, _ ending: Double?) {
     let h = rows - 1
-    buf.append(contentsOf: [0x1B, 0x5B, 0x48])  // ESC[H
+    buf.append(contentsOf: HOME)
 
-    if cols >= 12 && h >= 8 {
-        var gh = max(8, min(h - 6, 30))
-        var gw = Int(Double(gh) * 2.1)
-        if gw > cols - 2 {
-            gw = cols - 2
-            gh = max(4, Int(Double(gw) / 2.1))
+    if cols >= MIN_SCENE.cols && h >= MIN_SCENE.rows {
+        var gh = max(GHOST_ROWS.min, min(h - GHOST_ROWS.margin, GHOST_ROWS.max))
+        var gw = Int(Double(gh) * CELL_ASPECT)
+        if gw > cols - GHOST_SIDE_MARGIN {
+            gw = cols - GHOST_SIDE_MARGIN
+            gh = max(GHOST_MIN_ROWS_NARROW, Int(Double(gw) / CELL_ASPECT))
         }
-        let ox = floorDiv(cols - gw, 2), oy = floorDiv(h - gh, 2)
+        let ox = (cols - gw) / 2, oy = (h - gh) / 2
         let dgw = Double(gw), dgh = Double(gh)
-        var bob = 0.07 * sin(t * 1.6)
-        var sway = 0.05 * sin(t * 0.7)
-        let bt = posmod(t, 4.3)  // smooth blink: close and open over ~0.2s
-        let blink = bt < 0.2 ? 1.0 - 0.9 * max(0.0, 1.0 - abs(bt - 0.1) / 0.1) : 1.0
-        let aa = 2.4 / dgw  // ~1 cell wide soft edge
-        let cu = 2.1 / dgw, cv = 2.2 / dgh  // size of one cell in u / v units
-        // head turn: look left, hold, look right, hold
-        var theta = 0.4 * tanh(2.5 * sin(t * 0.33)) / tanh(2.5)
-        // expressions: PERIOD seconds each, 0.5s morph
-        let i = Int(t / PERIOD)
-        let fa = FACES[i % FACES.count]
-        var fb = FACES[(i + 1) % FACES.count]
-        let tm = posmod(t, PERIOD)
-        var mix = smooth(PERIOD - 0.5, PERIOD, tm)
-        let turn = smooth(PERIOD - 1.2, PERIOD, tm)  // start turning before the morph
-        var fw = (fa.front ? 1.0 : 0.0) * (1.0 - turn) + (fb.front ? 1.0 : 0.0) * turn
-        if let e = ending {  // timer is over: close eyes, face front, fall asleep
-            let k = smooth(0.0, 0.9, e)
-            fb = SLEEP_FACE
-            mix = k
-            fw = max(fw, k)
-        }
-        theta *= 1.0 - fw
-        let sinTh = sin(theta)
-        bob *= 1.0 - 0.8 * fw
-        sway *= 1.0 - fw
-        let sweepPos = posmod(t * 0.7, 4.0) - 2.0
+        let p = pose(t, asleepFor: ending)
+        let sinTh = sin(p.theta)
+        let aa = EDGE_SOFTNESS / dgw
+        let cu = 2 * U_EXTENT / dgw, cv = 2 * V_EXTENT / dgh  // one cell in u / v units
+        let sweepPos = posmod(t * SWEEP.speed, SWEEP.range) - SWEEP.range / 2
 
-        // background stars
         var skyCh = [Int](repeating: 0, count: cols * h)
         var skyGray = [Int](repeating: 0, count: cols * h)
         for k in stars.indices {
             stars[k].x = posmod(stars[k].x - stars[k].speed * dt, 1.0)
-            let tw = 0.5 + 0.5 * sin(t * 2.5 + stars[k].phase)
-            let ci = min(4, Int(tw * 5))
+            let tw = unitWave(t * STAR_TWINKLE_SPEED + stars[k].phase)
+            let ci = min(STAR_CHARS.count - 1, Int(tw * Double(STAR_CHARS.count)))
             if ci != 0 {
                 let sx = min(cols - 1, Int(stars[k].x * Double(cols)))
                 let sy = min(h - 1, Int(stars[k].y * Double(h)))
                 skyCh[sy * cols + sx] = ci
-                skyGray[sy * cols + sx] = Int(60 + 120 * tw)
+                skyGray[sy * cols + sx] = Int(STAR_GRAY.base + STAR_GRAY.range * tw)
             }
         }
 
-        // z z Z while sleeping
         var zCh = [UInt8](repeating: 0, count: cols * h)
         var zGray = [Int](repeating: 0, count: cols * h)
         if let e = ending {
-            for (j, zc) in [UInt8(0x7A), 0x7A, 0x5A].enumerated() {
-                var p = e - 1.0 - Double(j) * 0.6
-                if p <= 0 { continue }
-                p = posmod(p, 4.0)  // keep snoring: zzz repeat every 4s
-                let hx = Double(ox) + ((0.85 + sway) / 1.05 + 1) / 2 * dgw  // top-right of the head
-                let hy = Double(oy) + (-0.8 + 1.1 + bob) / 2.2 * dgh
-                let zx = Int(hx + p * 4 + Double(j) * 3), zy = Int(hy - p * 1.0 - Double(j))
+            for (j, zc) in Z_CHARS.enumerated() {
+                var age = e - Z_DELAY - Double(j) * Z_STAGGER
+                if age <= 0 { continue }
+                age = posmod(age, Z_CYCLE)
+                let hx = Double(ox) + ((Z_ANCHOR.u + p.sway) / U_EXTENT + 1) / 2 * dgw
+                let hy = Double(oy) + (Z_ANCHOR.v + V_EXTENT + p.bob) / (2 * V_EXTENT) * dgh
+                let zx = Int(hx + age * Z_DRIFT.cols + Double(j) * Z_STEP.cols)
+                let zy = Int(hy - age * Z_DRIFT.rows - Double(j) * Z_STEP.rows)
                 if zx >= 0 && zx < cols && zy >= 0 && zy < h {
-                    let fade = max(0.0, 1.0 - p / 3.0)
+                    let fade = max(0.0, 1.0 - age / Z_FADE)
                     zCh[zy * cols + zx] = zc
-                    zGray[zy * cols + zx] = Int(120 + 135 * fade)
+                    zGray[zy * cols + zx] = Int(Z_GRAY.base + Z_GRAY.range * fade)
                 }
             }
         }
 
         for y in 0..<h {
             var last = -1
-            let v = (Double(y - oy) / dgh) * 2.2 - 1.1 - bob
+            let v = (Double(y - oy) / dgh) * (2 * V_EXTENT) - V_EXTENT - p.bob
             for x in 0..<cols {
                 var key = -1
-                var ch: UInt32 = 0x20
+                var ch = SPACE
                 var near = false
-                if x >= ox - 7 && x <= ox + gw + 7 && y >= oy - 4 && y <= oy + gh + 4 {
-                    let u = (Double(x - ox) / dgw * 2 - 1) * 1.05 - sway
-                    let g = ghost(u, v, t, blink, theta, fa, fb, mix)
-                    let cov = smooth(-aa * 0.5, aa, g.body) * (1.0 - smooth(-aa * 0.5, aa * 0.8, g.holes))
-                    if cov > 0.04 {
-                        let shimmer = 0.5 + 0.5 * sin(u * 3.1 + v * 2.3 - t * 2.5)
-                        let sd = (u + v * 0.6) - sweepPos
-                        let sweep = exp(-sd * sd * 6)
-                        let side = 1.0 + 0.3 * u * sinTh  // side turning away gets darker
-                        let val = min(1.0, (0.64 + 0.18 * shimmer + 0.3 * sweep) * side) * cov
+                if x >= ox - OUTLINE_SEARCH.cols && x <= ox + gw + OUTLINE_SEARCH.cols
+                    && y >= oy - OUTLINE_SEARCH.rows && y <= oy + gh + OUTLINE_SEARCH.rows {
+                    let u = (Double(x - ox) / dgw * 2 - 1) * U_EXTENT - p.sway
+                    let g = ghost(u, v, t, p)
+                    let cov = smooth(-aa * 0.5, aa, g.body)
+                        * (1.0 - smooth(-aa * 0.5, aa * HOLE_EDGE_SCALE, g.holes))
+                    if cov > MIN_COVERAGE {
+                        let shimmer = unitWave(SHIMMER.phase(u, v, t))
+                        let sd = (u + v * SWEEP.slant) - sweepPos
+                        let sweep = exp(-sd * sd * SWEEP.sharpness)
+                        let side = 1.0 + LIGHT.turnShade * u * sinTh  // the far side is darker
+                        let val = min(1.0, (LIGHT.base + LIGHT.shimmer * shimmer + LIGHT.sweep * sweep)
+                                      * side) * cov
                         let ri = max(1, min(RAMP.count - 1, Int(val * Double(RAMP.count))))
                         ch = UInt32(RAMP[ri])
-                        let cm = 0.5 + 0.5 * sin(v * 1.5 + u + t * 0.8)
-                        let br = (0.55 + 0.45 * val) * (0.45 + 0.55 * cov)
-                        let r = (90 + 110 * cm) * br + 60 * sweep * cov + 140 * g.pink
-                        let gg = (140 - 20 * cm) * br + 80 * sweep * cov - 40 * g.pink
-                        let b = 255 * br - 60 * g.pink
-                        key = colorKey(clampByte(r), clampByte(gg), clampByte(b))
-                    } else if g.body > -0.3 && g.body < -0.05 {
-                        // outline ring ~1 cell thick, measured along the surface normal
-                        let e = 0.01
-                        let gu = bodyD(u + e, v, t, theta) - bodyD(u - e, v, t, theta)
-                        let gv = bodyD(u, v + e, t, theta) - bodyD(u, v - e, t, theta)
+                        let hue = unitWave(HUE_SHIFT.phase(u, v, t))
+                        let br = (BRIGHTNESS.base + BRIGHTNESS.gain * val)
+                            * (EDGE_DIMMING.base + EDGE_DIMMING.gain * cov)
+                        func channel(_ blue: Double, _ violet: Double, _ sweepTint: Double,
+                                     _ blushTint: Double) -> Int {
+                            let base = (blue + (violet - blue) * hue) * br
+                            return clampByte(base + sweepTint * sweep * cov + blushTint * g.pink)
+                        }
+                        key = colorKey(
+                            channel(BODY_BLUE.r, BODY_VIOLET.r, SWEEP_TINT.r, BLUSH_TINT.r),
+                            channel(BODY_BLUE.g, BODY_VIOLET.g, SWEEP_TINT.g, BLUSH_TINT.g),
+                            channel(BODY_BLUE.b, BODY_VIOLET.b, SWEEP_TINT.b, BLUSH_TINT.b))
+                    } else if g.body > -OUTLINE_REACH && g.body < -FACE_REACH {
+                        // Measure the ring along the surface normal so it stays about one cell
+                        // thick on curves as well as on straight edges.
+                        let e = GRADIENT_STEP
+                        let gu = bodyD(u + e, v, t, p.theta) - bodyD(u - e, v, t, p.theta)
+                        let gv = bodyD(u, v + e, t, p.theta) - bodyD(u, v - e, t, p.theta)
                         var n = hypot(gu, gv)
                         if n == 0 { n = 1 }
                         let half = 0.5 * (abs(gu) / n * cu + abs(gv) / n * cv)
                         if abs(g.body + OUTLINE_GAP) < half {
-                            let k = posmodInt(Int(u * 9 + v * 7 + t * 2), OUTLINE_CHARS.count)
-                            let pulse = 0.85 + 0.15 * sin(u * 4 - v * 3 + t * 2)
+                            let k = posmodInt(Int(OUTLINE_PATTERN.phase(u, v, t)), OUTLINE_CHARS.count)
+                            let pulse = OUTLINE_PULSE_RANGE.base
+                                + OUTLINE_PULSE_RANGE.depth * sin(OUTLINE_PULSE.phase(u, v, t))
                             ch = UInt32(OUTLINE_CHARS[k])
-                            key = colorKey(Int(70 * pulse), Int(95 * pulse), Int(245 * pulse))
+                            key = colorKey(Int(OUTLINE_BLUE.r * pulse), Int(OUTLINE_BLUE.g * pulse),
+                                           Int(OUTLINE_BLUE.b * pulse))
                         }
                     }
-                    near = g.body > -OUTLINE_GAP - 0.08
+                    near = g.body > -OUTLINE_GAP - STAR_CLEARANCE
                 }
                 let idx = y * cols + x
                 if zCh[idx] != 0 {
                     ch = UInt32(zCh[idx])
                     key = colorKey(zGray[idx], zGray[idx], 255)
-                } else if ch == 0x20 && !near && skyCh[idx] != 0 {
+                } else if ch == SPACE && !near && skyCh[idx] != 0 {
                     ch = STAR_CHARS[skyCh[idx]]
                     let gray = skyGray[idx]
-                    key = colorKey(gray, gray, min(255, gray + 40))
+                    key = colorKey(gray, gray, min(255, gray + STAR_BLUE_TINT))
                 }
                 if key >= 0 && key != last {
                     appendColor(&buf, key)
@@ -375,38 +523,38 @@ func render(_ buf: inout [UInt8], _ cols: Int, _ rows: Int, _ t: Double, _ dt: D
                 }
                 appendScalar(&buf, ch)
             }
-            buf.append(contentsOf: [0x1B, 0x5B, 0x30, 0x6D, 0x0A])  // ESC[0m \n
+            buf.append(contentsOf: RESET_NEWLINE)
         }
     } else {
-        for _ in 0..<max(0, h) { buf.append(0x0A) }
+        for _ in 0..<max(0, h) { buf.append(UInt8(ascii: "\n")) }
     }
 
-    // status line, centered
     let chars = Array(status)
     let pad = max(0, (cols - chars.count) / 2)
     var line = Array(repeating: Character(" "), count: pad) + chars
     if line.count > cols { line = Array(line.prefix(cols)) }
     if line.count < cols { line += Array(repeating: Character(" "), count: cols - line.count) }
-    buf.append(contentsOf: Array("\u{1B}[38;5;244m".utf8))
+    buf.append(contentsOf: STATUS_COLOR)
     buf.append(contentsOf: Array(String(line).utf8))
-    buf.append(contentsOf: Array("\u{1B}[0m".utf8))
+    buf.append(contentsOf: Array(RESET.utf8))
 }
 
 // MARK: - CLI
 
+/// Seconds for "90" (minutes), "45m", "2h", "1h30m", "30s"; units must go h, m, s.
 func parseDuration(_ raw: String) -> Int? {
     let s = raw.lowercased().trimmingCharacters(in: .whitespaces)
     if s.isEmpty { return nil }
     if s.allSatisfy({ $0.isASCII && $0.isNumber }) { return Int(s).map { $0 * 60 } }
-    let units: [Character: (Int, Int)] = ["h": (0, 3600), "m": (1, 60), "s": (2, 1)]
+    let units: [Character: (order: Int, seconds: Int)] = ["h": (0, 3600), "m": (1, 60), "s": (2, 1)]
     var total = 0, num = "", lastUnit = -1
     for ch in s {
         if ch.isASCII && ch.isNumber {
             num.append(ch)
         } else {
-            guard let n = Int(num), let unit = units[ch], unit.0 > lastUnit else { return nil }
-            total += n * unit.1
-            lastUnit = unit.0
+            guard let n = Int(num), let unit = units[ch], unit.order > lastUnit else { return nil }
+            total += n * unit.seconds
+            lastUnit = unit.order
             num = ""
         }
     }
@@ -414,8 +562,8 @@ func parseDuration(_ raw: String) -> Int? {
     return total
 }
 
-func fmt(_ sec: Double) -> String {
-    let s = max(0, Int(sec))
+func clock(_ seconds: Double) -> String {
+    let s = max(0, Int(seconds))
     return String(format: "%02d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
 }
 
@@ -424,39 +572,49 @@ func termSize() -> (Int, Int) {
     if ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0 && w.ws_col > 0 && w.ws_row > 0 {
         return (Int(w.ws_col), Int(w.ws_row))
     }
-    return (80, 24)
+    return DEFAULT_TERM_SIZE
 }
 
+/// caffeinate watches our pid (-w), so it exits with boo even if boo crashes.
+/// Returns nil where there is no caffeinate; boo then runs as an animation only.
+func startCaffeinate(seconds: Int?) -> Process? {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+    var args = ["-dims", "-w", String(getpid())]
+    if let s = seconds { args += ["-t", String(s + CAFFEINATE_TIMEOUT_MARGIN)] }
+    p.arguments = args
+    do { try p.run() } catch { return nil }
+    return p
+}
+
+// Set from a signal handler, so it has to be a plain global.
 nonisolated(unsafe) var quitFlag: sig_atomic_t = 0
 func onSignal(_ sig: Int32) { quitFlag = 1 }
 
 // MARK: - Main
 
 let args = Array(CommandLine.arguments.dropFirst())
-if let first = args.first, first == "-h" || first == "--help" {
+switch args.first {
+case "-h", "--help":
     print(USAGE)
     exit(0)
-}
-if let first = args.first, first == "-v" || first == "--version" {
+case "-v", "--version":
     print("boo \(VERSION)")
     exit(0)
+default:
+    break
 }
-var dur: Int? = nil
+
+var duration: Int? = nil
 if let first = args.first {
     guard let d = parseDuration(first), d > 0 else {
         print("boo: can't read duration '\(first)' (try 90, 45m, 2h, 1h30m)")
         exit(1)
     }
-    dur = d
+    duration = d
 }
 
-// caffeinate is tied to our pid with -w, so it dies with us even if we crash
-var caf: Process? = Process()
-caf!.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
-var cafArgs = ["-dims", "-w", String(ProcessInfo.processInfo.processIdentifier)]
-if let d = dur { cafArgs += ["-t", String(d + Int(ENDING_LEN) + 5)] }
-caf!.arguments = cafArgs
-do { try caf!.run() } catch { caf = nil }  // not macOS: animation only
+let caffeinate = startCaffeinate(seconds: duration)
 
 signal(SIGINT, onSignal)
 signal(SIGTERM, onSignal)
@@ -468,8 +626,8 @@ var rawTerm = oldTerm
 rawTerm.c_lflag &= ~tcflag_t(ICANON | ECHO)
 tcsetattr(STDIN_FILENO, TCSADRAIN, &rawTerm)
 
-writeStr("\u{1B}[22;0t\u{1B}]0;boo\u{07}")  // save old title, set new
-writeStr("\u{1B}[?1049h\u{1B}[?25l\u{1B}[2J")
+writeStr("\(PUSH_TITLE)\(ESC)]0;boo\u{07}")
+writeStr(ENTER_SCREEN)
 
 let pinfo = ProcessInfo.processInfo
 let start = pinfo.systemUptime
@@ -478,7 +636,7 @@ var size = (0, 0)
 var stars: [Star] = []
 var endT: Double? = nil
 var buf = [UInt8]()
-buf.reserveCapacity(1 << 20)
+buf.reserveCapacity(FRAME_BUFFER_CAPACITY)
 
 mainLoop: while quitFlag == 0 {
     let now = pinfo.systemUptime
@@ -486,19 +644,20 @@ mainLoop: while quitFlag == 0 {
     let dt = now - lastFrame
     lastFrame = now
 
-    if endT == nil, let c = caf, !c.isRunning {
+    if endT == nil, let c = caffeinate, !c.isRunning {
         break mainLoop  // caffeinate died on its own
     }
-    if let d = dur, t >= Double(d), endT == nil {
+    if let d = duration, t >= Double(d), endT == nil {
         endT = t
-        if let c = caf, c.isRunning { c.terminate() }  // time's up: let the Mac sleep, keep the ghost
+        // time's up: let the Mac sleep, but keep the ghost on screen until q
+        if let c = caffeinate, c.isRunning { c.terminate() }
     }
     let ending: Double? = endT.map { t - $0 }
 
     var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
     if poll(&pfd, 1, 0) > 0 {
         var b: UInt8 = 0
-        if read(STDIN_FILENO, &b, 1) == 1 && (b == 0x71 || b == 0x51 || b == 0x1B) {  // q Q Esc
+        if read(STDIN_FILENO, &b, 1) == 1 && QUIT_KEYS.contains(b) {
             break mainLoop
         }
     }
@@ -507,23 +666,22 @@ mainLoop: while quitFlag == 0 {
     if cur != size {
         size = cur
         stars = makeStars(cur.0, cur.1)
-        writeStr("\u{1B}[2J")
+        writeStr(CLEAR)
     }
 
     var status: String
     if ending != nil {
-        status = "caffeinate off  ·  sleep allowed  ·  was awake \(fmt(Double(dur ?? 0)))  ·  q to quit"
+        status = "caffeinate off  ·  sleep allowed  ·  was awake \(clock(Double(duration ?? 0)))  ·  q to quit"
     } else {
-        status = "\(caf != nil ? "caffeinate on" : "caffeinate not found")  ·  \(fmt(t))"
-        if let d = dur { status += "  ·  left \(fmt(Double(d) - t))" }
+        status = "\(caffeinate != nil ? "caffeinate on" : "caffeinate not found")  ·  \(clock(t))"
+        if let d = duration { status += "  ·  left \(clock(Double(d) - t))" }
         status += "  ·  q to stop"
     }
 
-    // ?2026 = synchronized output: terminal shows the frame only when complete
     buf.removeAll(keepingCapacity: true)
-    buf.append(contentsOf: Array("\u{1B}[?2026h".utf8))
+    buf.append(contentsOf: SYNC_BEGIN)
     render(&buf, size.0, size.1, t, dt, &stars, status, ending)
-    buf.append(contentsOf: Array("\u{1B}[?2026l".utf8))
+    buf.append(contentsOf: SYNC_END)
     writeAll(buf)
 
     let fps = ending == nil ? FPS : SLEEP_FPS
@@ -534,8 +692,8 @@ mainLoop: while quitFlag == 0 {
 }
 
 tcsetattr(STDIN_FILENO, TCSADRAIN, &oldTerm)
-writeStr("\u{1B}[0m\u{1B}[?25h\u{1B}[?1049l")
-writeStr("\u{1B}]0;\u{07}\u{1B}[23;0t")  // clear ours, restore old title
-if let c = caf, c.isRunning { c.terminate() }
-let awakeFor = endT != nil ? Double(dur ?? 0) : pinfo.systemUptime - start
-print("boo: kept awake for \(fmt(awakeFor)) — sleep is allowed again")
+writeStr(LEAVE_SCREEN)
+writeStr("\(ESC)]0;\u{07}\(POP_TITLE)")
+if let c = caffeinate, c.isRunning { c.terminate() }
+let awakeFor = endT != nil ? Double(duration ?? 0) : pinfo.systemUptime - start
+print("boo: kept awake for \(clock(awakeFor)) — sleep is allowed again")

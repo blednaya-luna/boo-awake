@@ -17,6 +17,7 @@ terminal while it does. Press `q` and your Mac can sleep again.
 boo            # stay awake until you press q
 boo 90         # 90 minutes
 boo 45m        # also: 2h, 1h30m, 30s
+boo --help     # usage; boo --version prints the version
 ```
 
 Quit with `q`, `Esc` or `Ctrl+C`. Sleep is allowed again the moment `boo` exits.
@@ -44,9 +45,8 @@ mv boo ~/.local/bin/    # or anywhere on your PATH
 
 ## Requirements
 
-- **macOS.** `boo` uses the built-in `/usr/bin/caffeinate`. On other systems it still
-  runs, but only as an animation.
-- **A terminal with 24-bit color.** Ghostty, iTerm2, WezTerm, kitty and Alacritty all work.
+- **macOS.** `boo` uses the built-in `/usr/bin/caffeinate`.
+- **A terminal with 24-bit color.** Ghostty, iTerm2, WezTerm, kitty and Alacritty support it.
   The ghost's volume and shimmer come entirely from color, so without truecolor it looks
   flat.
 
@@ -76,9 +76,11 @@ The ghost isn't a sprite. Its body, eyes and mouth are signed distance functions
 terminal cell on every frame.
 
 - **Soft edges.** A smoothstep on the distance gives about one cell of anti-aliasing.
-- **Glyphs.** `$` fills the body and `@` sits along the edges and around the eyes and
-  mouth. Lighter characters from the ramp appear only on the anti-aliased edge. Volume,
-  shimmer and the light sweep come from 24-bit color, not from the choice of glyph.
+- **Glyphs and color.** Each cell gets a brightness from the shimmer, a light sweep
+  across the body and the turn of the head. That brightness picks a character from the
+  ramp ` .:-=+*o#%&@$`, from sparse to dense, and also sets the 24-bit color, which drifts
+  between blue and violet. Toward the edges and around the eyes and mouth the characters
+  get sparser.
 - **Expressions.** A face switch blends the hole distances of the two faces over half a
   second, so one expression morphs into the next instead of popping.
 - **Head turn.** Eyes, mouth and blush are placed on a sphere by longitude and squeezed
