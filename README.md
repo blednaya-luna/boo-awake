@@ -2,12 +2,12 @@
 
 **English** · [Русский](README.ru.md)
 
+![boo: an ASCII ghost turns its head, changes its face and falls asleep when the timer ends](docs/demo.gif)
+
 A tiny ghost that keeps your Mac awake.
 
 `boo` runs `caffeinate` for as long as you need and shows an animated ASCII ghost in your
 terminal while it does. Press `q` and your Mac can sleep again.
-
-<!-- TODO: demo GIF -->
 
 > The repository is called `boo-awake`; the command is just `boo`.
 
