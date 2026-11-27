@@ -43,18 +43,13 @@ By default `boo` picks `mono` if `NO_COLOR` is set, otherwise `full` if `COLORTE
 
 ## Install
 
-With Homebrew:
-
-```bash
-brew install blednaya-luna/tap/boo-awake
-```
-
-Or build from source (needs Xcode or the Command Line Tools, Swift 5.10+):
+Build from source (needs Xcode or the Command Line Tools, Swift 5.10+):
 
 ```bash
 git clone https://github.com/blednaya-luna/boo-awake.git
 cd boo-awake
 swiftc -O -swift-version 5 boo.swift -o boo
+mkdir -p ~/.local/bin
 mv boo ~/.local/bin/    # or anywhere on your PATH
 ```
 
