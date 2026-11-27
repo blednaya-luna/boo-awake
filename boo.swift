@@ -10,9 +10,9 @@ let USAGE = """
 boo — a tiny ghost that keeps your Mac awake (caffeinate) while it floats in the terminal.
 
 usage:
-  boo              stay awake until you press q / Ctrl+C
+  boo              stay awake until you press q, Esc or Ctrl+C
   boo 90           stay awake for 90 minutes
-  boo 2h           also: 45m, 1h30m, 30s
+  boo 2h           also: 45m, 1h30m, 30s; up to 7 days
   boo --version    print the version
 """
 
@@ -31,7 +31,9 @@ let FALL_ASLEEP = 0.9
 let BLINK_PERIOD = 4.3
 let BLINK_LENGTH = 0.2
 let BLINK_DEPTH = 0.9                 // 1 would shut the eyes completely
+let MAX_DURATION = 7 * 24 * 3600
 let CAFFEINATE_TIMEOUT_MARGIN = 9     // caffeinate -t backstop, in case boo is frozen
+let ESC_WAIT_MS: Int32 = 30           // how long a lone Esc waits for the rest of a sequence
 
 // Motion
 let BOB = (amplitude: 0.07, speed: 1.6)
@@ -139,7 +141,9 @@ let ENTER_SCREEN = "\(ESC)[?1049h\(ESC)[?25l"
 let LEAVE_SCREEN = "\(RESET)\(ESC)[?25h\(ESC)[?1049l"
 let PUSH_TITLE = "\(ESC)[22;0t"
 let POP_TITLE = "\(ESC)[23;0t"
-let QUIT_KEYS: Set<UInt8> = [UInt8(ascii: "q"), UInt8(ascii: "Q"), 0x1B]
+let ESC_BYTE: UInt8 = 0x1B
+let QUIT_KEYS: Set<UInt8> = [UInt8(ascii: "q"), UInt8(ascii: "Q")]
+let INPUT_CHUNK = 64
 let DEFAULT_TERM_SIZE = (cols: 80, rows: 24)
 let FRAME_BUFFER_CAPACITY = 1 << 20
 
@@ -378,6 +382,7 @@ func writeAll(_ bytes: [UInt8]) {
             let n = write(STDOUT_FILENO, base + off, p.count - off)
             if n < 0 {
                 if errno == EINTR { continue }
+                quitFlag = 1  // the terminal is gone; drawing for nobody would never end
                 return
             }
             off += n
@@ -542,24 +547,38 @@ func render(_ buf: inout [UInt8], _ cols: Int, _ rows: Int, _ t: Double, _ dt: D
 // MARK: - CLI
 
 /// Seconds for "90" (minutes), "45m", "2h", "1h30m", "30s"; units must go h, m, s.
+/// Returns nil if it can't be read. Amounts too big for Int come back as Int.max, so the
+/// caller rejects them as too long rather than as unreadable.
 func parseDuration(_ raw: String) -> Int? {
     let s = raw.lowercased().trimmingCharacters(in: .whitespaces)
+    func isDigit(_ c: Character) -> Bool { return c.isASCII && c.isNumber }
+    func seconds(_ digits: String, _ unit: Int) -> Int {
+        guard let n = Int(digits) else { return .max }  // digits only, so nil means overflow
+        let (r, overflow) = n.multipliedReportingOverflow(by: unit)
+        return overflow ? .max : r
+    }
     if s.isEmpty { return nil }
-    if s.allSatisfy({ $0.isASCII && $0.isNumber }) { return Int(s).map { $0 * 60 } }
+    if s.allSatisfy(isDigit) { return seconds(s, 60) }
     let units: [Character: (order: Int, seconds: Int)] = ["h": (0, 3600), "m": (1, 60), "s": (2, 1)]
     var total = 0, num = "", lastUnit = -1
     for ch in s {
-        if ch.isASCII && ch.isNumber {
+        if isDigit(ch) {
             num.append(ch)
         } else {
-            guard let n = Int(num), let unit = units[ch], unit.order > lastUnit else { return nil }
-            total += n * unit.seconds
+            guard !num.isEmpty, let unit = units[ch], unit.order > lastUnit else { return nil }
+            let (sum, overflow) = total.addingReportingOverflow(seconds(num, unit.seconds))
+            total = overflow ? .max : sum
             lastUnit = unit.order
             num = ""
         }
     }
     if !num.isEmpty || lastUnit < 0 { return nil }
     return total
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("boo: \(message)\n".utf8))
+    exit(1)
 }
 
 func clock(_ seconds: Double) -> String {
@@ -591,6 +610,62 @@ func startCaffeinate(seconds: Int?) -> Process? {
 nonisolated(unsafe) var quitFlag: sig_atomic_t = 0
 func onSignal(_ sig: Int32) { quitFlag = 1 }
 
+// MARK: - Keys
+
+/// Appends whatever stdin has within `waitMs`. Returns false once stdin is closed.
+func readAvailable(_ bytes: inout [UInt8], waitMs: Int32) -> Bool {
+    var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    if poll(&pfd, 1, waitMs) <= 0 { return true }
+    var chunk = [UInt8](repeating: 0, count: INPUT_CHUNK)
+    let n = read(STDIN_FILENO, &chunk, chunk.count)
+    if n > 0 {
+        bytes += chunk[0..<n]
+        return true
+    }
+    return n < 0 && (errno == EINTR || errno == EAGAIN)
+}
+
+/// Index just past the escape sequence starting at bytes[i], or nil if it is cut off.
+func escapeSequenceEnd(_ bytes: [UInt8], _ i: Int) -> Int? {
+    let j = i + 1
+    guard j < bytes.count else { return nil }
+    switch bytes[j] {
+    case UInt8(ascii: "["):  // CSI: arrows, function keys, mouse; ends with a byte in @...~
+        guard let end = bytes[(j + 1)...].firstIndex(where: { (0x40...0x7E).contains($0) }) else {
+            return nil
+        }
+        return end + 1
+    case UInt8(ascii: "O"):  // SS3: arrows and F1-F4 in application mode
+        return j + 2 <= bytes.count ? j + 2 : nil
+    default:                 // Alt+key
+        return j + 1
+    }
+}
+
+/// True if the user asked to quit: q, Esc on its own, or stdin closed. Escape sequences
+/// are skipped whole, so arrows and Alt+q don't quit.
+func quitRequested() -> Bool {
+    var bytes = [UInt8]()
+    guard readAvailable(&bytes, waitMs: 0) else { return true }
+    var i = 0
+    while i < bytes.count {
+        guard bytes[i] == ESC_BYTE else {
+            if QUIT_KEYS.contains(bytes[i]) { return true }
+            i += 1
+            continue
+        }
+        var end = escapeSequenceEnd(bytes, i)
+        if end == nil {
+            // terminals may send a sequence in pieces; only silence means a lone Esc
+            guard readAvailable(&bytes, waitMs: ESC_WAIT_MS) else { return true }
+            end = escapeSequenceEnd(bytes, i)
+        }
+        guard let e = end else { return i + 1 == bytes.count }
+        i = e
+    }
+    return false
+}
+
 // MARK: - Main
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -605,13 +680,26 @@ default:
     break
 }
 
+if args.count > 1 {
+    fail("expected one duration, got \(args.count) arguments (see boo --help)")
+}
 var duration: Int? = nil
 if let first = args.first {
+    if first.hasPrefix("-") {
+        fail("unknown option '\(first)' (see boo --help)")
+    }
     guard let d = parseDuration(first), d > 0 else {
-        print("boo: can't read duration '\(first)' (try 90, 45m, 2h, 1h30m)")
-        exit(1)
+        fail("can't read duration '\(first)' (try 90, 45m, 2h, 1h30m)")
+    }
+    if d > MAX_DURATION {
+        fail("'\(first)' is longer than 7 days; to stay awake with no time limit, run boo without a timer")
     }
     duration = d
+}
+
+// Without a terminal there is no one to see the ghost or to press q, so boo would never stop.
+if isatty(STDIN_FILENO) == 0 || isatty(STDOUT_FILENO) == 0 {
+    fail("needs an interactive terminal; stdin and stdout must not be redirected")
 }
 
 let caffeinate = startCaffeinate(seconds: duration)
@@ -654,13 +742,7 @@ mainLoop: while quitFlag == 0 {
     }
     let ending: Double? = endT.map { t - $0 }
 
-    var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-    if poll(&pfd, 1, 0) > 0 {
-        var b: UInt8 = 0
-        if read(STDIN_FILENO, &b, 1) == 1 && QUIT_KEYS.contains(b) {
-            break mainLoop
-        }
-    }
+    if quitRequested() { break mainLoop }
 
     let cur = termSize()
     if cur != size {

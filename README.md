@@ -16,11 +16,12 @@ terminal while it does. Press `q` and your Mac can sleep again.
 ```bash
 boo            # stay awake until you press q
 boo 90         # 90 minutes
-boo 45m        # also: 2h, 1h30m, 30s
+boo 45m        # also: 2h, 1h30m, 30s; up to 7 days
 boo --help     # usage; boo --version prints the version
 ```
 
-Quit with `q`, `Esc` or `Ctrl+C`. Sleep is allowed again the moment `boo` exits.
+Quit with `q`, `Esc` or `Ctrl+C`. Sleep is allowed again the moment `boo` exits. For more
+than 7 days, run `boo` without a timer.
 
 When a timer runs out, `caffeinate` stops right away, but the ghost stays on screen: it
 turns to face you, closes its eyes and starts snoring `z z Z` until you press `q`. That way
