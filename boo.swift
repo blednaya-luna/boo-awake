@@ -13,11 +13,12 @@ usage:
   boo              stay awake until you press q, Esc or Ctrl+C
   boo 90           stay awake for 90 minutes
   boo 2h           also: 45m, 1h30m, 30s; up to 7 days
-  boo --version    print the version
 
 options:
   --color=MODE     full (24-bit), 256 or mono (no color). By default: mono if NO_COLOR
                    is set, otherwise full if COLORTERM is truecolor or 24bit, otherwise 256.
+  -h, --help       print this help
+  -v, --version    print the version
 """
 
 // MARK: - Tuning
@@ -760,6 +761,8 @@ for arg in CommandLine.arguments.dropFirst() {
     case "-v", "--version":
         print("boo \(VERSION)")
         exit(0)
+    case "--color":
+        fail("--color needs a value after '=': --color=full, --color=256 or --color=mono")
     case _ where arg.hasPrefix("--color="):
         let value = String(arg.dropFirst("--color=".count))
         guard let m = ColorMode(rawValue: value) else {
@@ -777,9 +780,10 @@ let colorMode = chosenMode ?? detectColorMode(ProcessInfo.processInfo.environmen
 
 var duration: Int? = nil
 if let arg = durationArg {
-    guard let d = parseDuration(arg), d > 0 else {
+    guard let d = parseDuration(arg) else {
         fail("can't read duration '\(arg)' (try 90, 45m, 2h, 1h30m)")
     }
+    if d == 0 { fail("duration '\(arg)' is zero (try 90, 45m, 2h, 1h30m)") }
     if d > MAX_DURATION {
         fail("'\(arg)' is longer than 7 days; to stay awake with no time limit, run boo without a timer")
     }
