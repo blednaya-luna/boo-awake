@@ -834,13 +834,17 @@ for sig in [SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP] { sigaction(sig, 
 /// Raw input, alternate screen, title. Run again after a resume, since the shell may have
 /// changed the terminal settings in the meantime.
 func enterScreen() {
-    tcgetattr(STDIN_FILENO, &oldTerm)
-    crashTerm.pointee = oldTerm
-    var rawTerm = oldTerm
-    rawTerm.c_lflag &= ~tcflag_t(ICANON | ECHO)
-    // Without IXON, Ctrl+S is just a key: it can't pause output and leave boo stuck in write().
-    rawTerm.c_iflag &= ~tcflag_t(IXON)
-    tcsetattr(STDIN_FILENO, TCSADRAIN, &rawTerm)
+    // Resumed with `bg`, tcsetattr stops boo on SIGTTOU and fails with EINTR after `fg`.
+    // Read the settings again then: the ones read in the background were the shell's.
+    var rawTerm = termios()
+    repeat {
+        tcgetattr(STDIN_FILENO, &oldTerm)
+        crashTerm.pointee = oldTerm
+        rawTerm = oldTerm
+        rawTerm.c_lflag &= ~tcflag_t(ICANON | ECHO)
+        // Without IXON, Ctrl+S is just a key: it can't pause output and leave boo stuck in write().
+        rawTerm.c_iflag &= ~tcflag_t(IXON)
+    } while tcsetattr(STDIN_FILENO, TCSADRAIN, &rawTerm) != 0 && errno == EINTR
     writeStr("\(PUSH_TITLE)\(ESC)]0;boo\u{07}")
     writeStr(ENTER_SCREEN)
     onScreen = true

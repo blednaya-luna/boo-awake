@@ -446,6 +446,13 @@ def suspend_bg_and_kill():
     job.stops = 2
     fg(job, "bg, then fg")
     check("bg, then fg: caffeinate back", len(job.caffeinates()) == 1)
+    t = job.term.termios_now()
+    check("bg, then fg: raw mode again (no ICANON, ECHO, IXON)",
+          not t[3] & (termios.ICANON | termios.ECHO) and not t[0] & termios.IXON, str(t[:4]))
+    job.term.send(b"q")
+    job.wait_for(lambda: job.last("exited") is not None)
+    ex = job.last("exited")
+    check("bg, then fg: q quits with 0", ex is not None and ex["code"] == 0, str(ex))
     job.close()
 
     for cmd, label in [("kill+cont 15", "SIGTERM+SIGCONT"), ("kill 9", "SIGKILL"),
