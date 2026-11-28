@@ -423,12 +423,14 @@ func writeAll(_ bytes: [UInt8]) {
         var off = 0
         while off < p.count {
             let n = write(STDOUT_FILENO, base + off, p.count - off)
-            if n < 0 {
-                if errno == EINTR { continue }
+            if n < 0 && errno != EINTR {
                 quitFlag = 1  // the terminal is gone; drawing for nobody would never end
                 return
             }
-            off += n
+            if n > 0 { off += n }
+            // A write blocked on a terminal that stopped reading returns early on a signal
+            // (handlers are installed without SA_RESTART); give up so boo can quit.
+            if quitFlag != 0 { return }
         }
     }
 }
@@ -762,14 +764,19 @@ if isatty(STDIN_FILENO) == 0 || isatty(STDOUT_FILENO) == 0 {
 
 let caffeinate = startCaffeinate(seconds: duration)
 
-signal(SIGINT, onSignal)
-signal(SIGTERM, onSignal)
-signal(SIGHUP, onSignal)
+// signal() on macOS sets SA_RESTART, which would restart a blocked write() forever.
+var quitAction = sigaction()
+quitAction.__sigaction_u.__sa_handler = onSignal
+sigemptyset(&quitAction.sa_mask)
+quitAction.sa_flags = 0
+for sig in [SIGINT, SIGTERM, SIGHUP] { sigaction(sig, &quitAction, nil) }
 
 var oldTerm = termios()
 tcgetattr(STDIN_FILENO, &oldTerm)
 var rawTerm = oldTerm
 rawTerm.c_lflag &= ~tcflag_t(ICANON | ECHO)
+// Without IXON, Ctrl+S is just a key: it can't pause output and leave boo stuck in write().
+rawTerm.c_iflag &= ~tcflag_t(IXON)
 tcsetattr(STDIN_FILENO, TCSADRAIN, &rawTerm)
 
 writeStr("\(PUSH_TITLE)\(ESC)]0;boo\u{07}")
@@ -831,9 +838,13 @@ mainLoop: while quitFlag == 0 {
     }
 }
 
-tcsetattr(STDIN_FILENO, TCSADRAIN, &oldTerm)
+if let c = caffeinate, c.isRunning { c.terminate() }
+// If the terminal stopped reading, drop the unread frame so the cleanup below fits in the
+// buffer; SYNC_END first, in case the drop cut an escape sequence in half.
+tcflush(STDOUT_FILENO, TCOFLUSH)
+tcsetattr(STDIN_FILENO, TCSANOW, &oldTerm)
+writeAll(SYNC_END)
 writeStr(LEAVE_SCREEN)
 writeStr("\(ESC)]0;\u{07}\(POP_TITLE)")
-if let c = caffeinate, c.isRunning { c.terminate() }
 let awakeFor = endT != nil ? Double(duration ?? 0) : pinfo.systemUptime - start
 print("boo: kept awake for \(clock(awakeFor)) — sleep is allowed again")
