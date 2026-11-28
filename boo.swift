@@ -155,6 +155,7 @@ let POP_TITLE = "\(ESC)[23;0t"
 let ESC_BYTE: UInt8 = 0x1B
 let QUIT_KEYS: Set<UInt8> = [UInt8(ascii: "q"), UInt8(ascii: "Q")]
 let INPUT_CHUNK = 64
+let CAFFEINATE_PATH = "/usr/bin/caffeinate"
 let DEFAULT_TERM_SIZE = (cols: 80, rows: 24)
 let FRAME_BUFFER_CAPACITY = 1 << 20
 
@@ -641,14 +642,16 @@ func termSize() -> (Int, Int) {
 }
 
 /// caffeinate watches our pid (-w), so it exits with boo even if boo crashes.
-/// Returns nil where there is no caffeinate; boo then runs as an animation only.
-func startCaffeinate(seconds: Int?) -> Process? {
+/// Without caffeinate boo would keep nothing awake, so it refuses to run.
+func startCaffeinate(seconds: Int?) -> Process {
     let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+    p.executableURL = URL(fileURLWithPath: CAFFEINATE_PATH)
     var args = ["-dims", "-w", String(getpid())]
     if let s = seconds { args += ["-t", String(s + CAFFEINATE_TIMEOUT_MARGIN)] }
     p.arguments = args
-    do { try p.run() } catch { return nil }
+    do { try p.run() } catch {
+        fail("can't start \(CAFFEINATE_PATH), so there is nothing to keep your Mac awake")
+    }
     return p
 }
 
@@ -763,6 +766,7 @@ if isatty(STDIN_FILENO) == 0 || isatty(STDOUT_FILENO) == 0 {
 }
 
 let caffeinate = startCaffeinate(seconds: duration)
+var caffeinateDied = false
 
 // signal() on macOS sets SA_RESTART, which would restart a blocked write() forever.
 var quitAction = sigaction()
@@ -797,13 +801,14 @@ mainLoop: while quitFlag == 0 {
     let dt = now - lastFrame
     lastFrame = now
 
-    if endT == nil, let c = caffeinate, !c.isRunning {
-        break mainLoop  // caffeinate died on its own
+    if endT == nil && !caffeinate.isRunning {
+        caffeinateDied = true
+        break mainLoop
     }
     if let d = duration, t >= Double(d), endT == nil {
         endT = t
         // time's up: let the Mac sleep, but keep the ghost on screen until q
-        if let c = caffeinate, c.isRunning { c.terminate() }
+        if caffeinate.isRunning { caffeinate.terminate() }
     }
     let ending: Double? = endT.map { t - $0 }
 
@@ -820,7 +825,7 @@ mainLoop: while quitFlag == 0 {
     if ending != nil {
         status = "caffeinate off  ·  sleep allowed  ·  was awake \(clock(Double(duration ?? 0)))  ·  q to quit"
     } else {
-        status = "\(caffeinate != nil ? "caffeinate on" : "caffeinate not found")  ·  \(clock(t))"
+        status = "caffeinate on  ·  \(clock(t))"
         if let d = duration { status += "  ·  left \(clock(Double(d) - t))" }
         status += "  ·  q to stop"
     }
@@ -838,7 +843,7 @@ mainLoop: while quitFlag == 0 {
     }
 }
 
-if let c = caffeinate, c.isRunning { c.terminate() }
+if caffeinate.isRunning { caffeinate.terminate() }
 // If the terminal stopped reading, drop the unread frame so the cleanup below fits in the
 // buffer; SYNC_END first, in case the drop cut an escape sequence in half.
 tcflush(STDOUT_FILENO, TCOFLUSH)
@@ -847,4 +852,7 @@ writeAll(SYNC_END)
 writeStr(LEAVE_SCREEN)
 writeStr("\(ESC)]0;\u{07}\(POP_TITLE)")
 let awakeFor = endT != nil ? Double(duration ?? 0) : pinfo.systemUptime - start
+if caffeinateDied {
+    fail("caffeinate stopped on its own after \(clock(awakeFor)); your Mac can sleep again")
+}
 print("boo: kept awake for \(clock(awakeFor)) — sleep is allowed again")
