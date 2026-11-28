@@ -424,11 +424,16 @@ func writeAll(_ bytes: [UInt8]) {
         var off = 0
         while off < p.count {
             let n = write(STDOUT_FILENO, base + off, p.count - off)
-            if n < 0 && errno != EINTR {
+            if n > 0 {
+                off += n
+            } else if n < 0 && errno == EAGAIN {
+                // another program left the terminal non-blocking; wait until it takes more
+                var pfd = pollfd(fd: STDOUT_FILENO, events: Int16(POLLOUT), revents: 0)
+                _ = poll(&pfd, 1, -1)
+            } else if n < 0 && errno != EINTR {
                 quitFlag = 1  // the terminal is gone; drawing for nobody would never end
                 return
             }
-            if n > 0 { off += n }
             // A write blocked on a terminal that stopped reading returns early on a signal
             // (handlers are installed without SA_RESTART); give up so boo can quit.
             if quitFlag != 0 { return }
