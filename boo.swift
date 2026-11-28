@@ -37,7 +37,6 @@ let BLINK_PERIOD = 4.3
 let BLINK_LENGTH = 0.2
 let BLINK_DEPTH = 0.9                 // 1 would shut the eyes completely
 let MAX_DURATION = 7 * 24 * 3600
-let CAFFEINATE_TIMEOUT_MARGIN = 9     // caffeinate -t backstop, in case boo is frozen
 let ESC_WAIT_MS: Int32 = 30           // how long a lone Esc waits for the rest of a sequence
 
 // Motion
@@ -653,14 +652,14 @@ func termSize() -> (Int, Int) {
     return DEFAULT_TERM_SIZE
 }
 
-/// caffeinate watches our pid (-w), so it exits with boo even if boo crashes.
+/// caffeinate watches our pid (-w), so it exits with boo even if boo crashes. There is no -t:
+/// boo's timer stops it, and a second timer of caffeinate's own could run out first after
+/// the Mac slept with the lid closed (boo's clock doesn't run during sleep).
 /// Returns nil if it can't start; without it boo would keep nothing awake, so callers quit.
-func startCaffeinate(seconds: Int?) -> Process? {
+func startCaffeinate() -> Process? {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: CAFFEINATE_PATH)
-    var args = ["-dims", "-w", String(getpid())]
-    if let s = seconds { args += ["-t", String(s + CAFFEINATE_TIMEOUT_MARGIN)] }
-    p.arguments = args
+    p.arguments = ["-dims", "-w", String(getpid())]
     do { try p.run() } catch { return nil }
     return p
 }
@@ -795,7 +794,7 @@ if isatty(STDIN_FILENO) == 0 || isatty(STDOUT_FILENO) == 0 {
     fail("needs an interactive terminal; stdin and stdout must not be redirected")
 }
 
-guard var caffeinate = startCaffeinate(seconds: duration) else { fail(CAFFEINATE_MISSING) }
+guard var caffeinate = startCaffeinate() else { fail(CAFFEINATE_MISSING) }
 var caffeinateDied = false
 
 // signal() on macOS sets SA_RESTART, which would restart a blocked write() forever.
@@ -891,9 +890,7 @@ func suspend() {
     pausedFor += paused
     lastFrame += paused
     if wasAwake {
-        let elapsed = pinfo.systemUptime - start - pausedFor
-        let left = duration.map { max(1, Int((Double($0) - elapsed).rounded(.up))) }
-        guard let c = startCaffeinate(seconds: left) else {
+        guard let c = startCaffeinate() else {
             leaveScreen()
             fail(CAFFEINATE_MISSING)
         }

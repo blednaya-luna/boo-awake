@@ -87,8 +87,8 @@ at 60 FPS, and drops to 20 FPS once the ghost is asleep.
 ### Staying awake
 
 `boo` starts `caffeinate -dims -w <its own pid>`, so `caffeinate` exits as soon as `boo`
-does, even after a crash. With a timer, `caffeinate` also gets `-t` as a safety net, and
-`boo` stops it the moment the time is up.
+does, even after a crash. With a timer, `boo` stops `caffeinate` the moment the time is
+up.
 
 ### Drawing the ghost
 
