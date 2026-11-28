@@ -338,7 +338,12 @@ class Job:
     def caffeinates(self):
         r = subprocess.run(["ps", "-ax", "-o", "pid=,stat=,command="], capture_output=True,
                            text=True).stdout
-        return [l.strip() for l in r.splitlines() if "caffeinate" in l and f"-w {self.pid}" in l]
+        found = []
+        for line in r.splitlines():
+            args = line.split()[2:]  # after pid and stat
+            if args[:1] and args[0].endswith("caffeinate") and args[-2:] == ["-w", str(self.pid)]:
+                found.append(line.strip())
+        return found
 
     def wait_for(self, pred, secs=3.0):
         end = time.time() + secs
