@@ -769,7 +769,7 @@ var quitAction = sigaction()
 quitAction.__sigaction_u.__sa_handler = onSignal
 sigemptyset(&quitAction.sa_mask)
 quitAction.sa_flags = 0
-for sig in [SIGINT, SIGTERM, SIGHUP] { sigaction(sig, &quitAction, nil) }
+for sig in [SIGINT, SIGQUIT, SIGTERM, SIGHUP] { sigaction(sig, &quitAction, nil) }
 
 var oldTerm = termios()
 tcgetattr(STDIN_FILENO, &oldTerm)
