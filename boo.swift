@@ -858,6 +858,7 @@ let pinfo = ProcessInfo.processInfo
 let start = pinfo.systemUptime
 var pausedFor = 0.0  // time spent suspended with Ctrl+Z; neither the timer nor the clock runs
 var lastFrame = start
+var nextFrame = start
 var size = (0, 0)
 var stars: [Star] = []
 var endT: Double? = nil
@@ -941,10 +942,15 @@ mainLoop: while quitFlag == 0 {
     buf.append(contentsOf: SYNC_END)
     writeAll(buf)
 
-    let fps = ending == nil ? FPS : SLEEP_FPS
-    let spent = pinfo.systemUptime - now
-    if spent < 1.0 / fps {
-        usleep(useconds_t((1.0 / fps - spent) * 1_000_000))
+    // Pace by deadline: usleep oversleeps by a few ms, and counting each pause from the end
+    // of the frame added that up to about 50 FPS instead of 60.
+    let period = 1.0 / (ending == nil ? FPS : SLEEP_FPS)
+    nextFrame += period
+    let done = pinfo.systemUptime
+    if nextFrame > done {
+        usleep(useconds_t((nextFrame - done) * 1_000_000))
+    } else if nextFrame < done - period {
+        nextFrame = done  // far behind (a slow frame, a resume): don't rush to catch up
     }
 }
 
