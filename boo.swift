@@ -152,6 +152,8 @@ let ENTER_SCREEN = "\(ESC)[?1049h\(ESC)[?25l"
 let LEAVE_SCREEN = "\(RESET)\(ESC)[?25h\(ESC)[?1049l"
 let PUSH_TITLE = "\(ESC)[22;0t"
 let POP_TITLE = "\(ESC)[23;0t"
+// SYNC_END first, in case the last frame was cut off in the middle of an escape sequence
+let EXIT_SCREEN = SYNC_END + Array("\(LEAVE_SCREEN)\(ESC)]0;\u{07}\(POP_TITLE)".utf8)
 let ESC_BYTE: UInt8 = 0x1B
 let QUIT_KEYS: Set<UInt8> = [UInt8(ascii: "q"), UInt8(ascii: "Q")]
 let INPUT_CHUNK = 64
@@ -790,6 +792,25 @@ rawTerm.c_lflag &= ~tcflag_t(ICANON | ECHO)
 rawTerm.c_iflag &= ~tcflag_t(IXON)
 tcsetattr(STDIN_FILENO, TCSADRAIN, &rawTerm)
 
+// A crash would leave the terminal raw and on the alternate screen. The handler may only make
+// plain system calls, so what it needs is copied into raw memory up front.
+let crashTerm = UnsafeMutablePointer<termios>.allocate(capacity: 1)
+crashTerm.initialize(to: oldTerm)
+let crashScreen = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: EXIT_SCREEN.count)
+_ = crashScreen.initialize(from: EXIT_SCREEN)
+var crashAction = sigaction()
+crashAction.__sigaction_u.__sa_handler = { sig in
+    tcflush(STDOUT_FILENO, TCOFLUSH)
+    _ = write(STDOUT_FILENO, crashScreen.baseAddress, crashScreen.count)
+    tcsetattr(STDIN_FILENO, TCSANOW, crashTerm)
+    // SA_RESETHAND doesn't cover SIGILL and SIGTRAP, so put the default back by hand
+    signal(sig, SIG_DFL)
+    raise(sig)  // delivered on return, so boo still crashes with the original signal
+}
+sigemptyset(&crashAction.sa_mask)
+crashAction.sa_flags = 0
+for sig in [SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP] { sigaction(sig, &crashAction, nil) }
+
 writeStr("\(PUSH_TITLE)\(ESC)]0;boo\u{07}")
 writeStr(ENTER_SCREEN)
 
@@ -851,11 +872,10 @@ mainLoop: while quitFlag == 0 {
 }
 
 if caffeinate.isRunning { caffeinate.terminate() }
-// If the terminal stopped reading, drop the unread frame so the cleanup below fits in the
-// buffer; SYNC_END first, in case the drop cut an escape sequence in half.
+// If the terminal stopped reading, drop the unread frame so the cleanup below fits in the buffer.
 tcflush(STDOUT_FILENO, TCOFLUSH)
 tcsetattr(STDIN_FILENO, TCSANOW, &oldTerm)
-writeAll(SYNC_END + Array("\(LEAVE_SCREEN)\(ESC)]0;\u{07}\(POP_TITLE)".utf8), finish: true)
+writeAll(EXIT_SCREEN, finish: true)
 let awakeFor = endT != nil ? Double(duration ?? 0) : pinfo.systemUptime - start
 if caffeinateDied {
     fail("caffeinate stopped on its own after \(clock(awakeFor)); your Mac can sleep again")
