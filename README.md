@@ -73,9 +73,9 @@ mv boo ~/.local/bin/    # or anywhere on your PATH
 ## What it keeps awake
 
 `boo` runs `caffeinate -dims` tied to its own process: the display, the system, and the
-disk stay awake. If `boo` exits or crashes, `caffeinate` goes with it, so it never keeps
-your Mac awake by accident. The other way round too: if `caffeinate` stops on its own,
-`boo` quits with an error instead of pretending to keep your Mac awake.
+disk stay awake. If `boo` exits or crashes, `caffeinate` goes with it. The other way round
+too: if `caffeinate` stops on its own, `boo` quits with an error instead of pretending to
+keep your Mac awake.
 
 Closing the lid still puts a MacBook to sleep. `caffeinate` cannot prevent that.
 
