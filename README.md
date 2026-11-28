@@ -44,7 +44,13 @@ falls back to 256 colors; pass `--color=full` if your terminal supports 24-bit c
 
 ## Install
 
-Build from source (needs Xcode or the Command Line Tools, Swift 5.10+):
+With Homebrew:
+
+```bash
+brew install blednaya-luna/tap/boo-awake
+```
+
+Or build from source (needs Xcode or the Command Line Tools, Swift 5.10+):
 
 ```bash
 git clone https://github.com/blednaya-luna/boo-awake.git

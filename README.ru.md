@@ -45,7 +45,13 @@ boo --help        # справка; boo --version покажет версию
 
 ## Установка
 
-Соберите из исходников (нужен Xcode или Command Line Tools, Swift 5.10+):
+Через Homebrew:
+
+```bash
+brew install blednaya-luna/tap/boo-awake
+```
+
+Или соберите из исходников (нужен Xcode или Command Line Tools, Swift 5.10+):
 
 ```bash
 git clone https://github.com/blednaya-luna/boo-awake.git
