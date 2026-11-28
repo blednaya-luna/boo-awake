@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds docs/demo.gif for the README.
 #
-# Needs: vhs, ffmpeg, gifsicle (brew install vhs gifsicle), and boo on PATH.
+# Needs: vhs, ffmpeg, gifsicle (brew install vhs gifsicle), bc (comes with macOS),
+# and boo on PATH.
 # Run from the repository root:  docs/make-demo.sh
 # RECORD=0 docs/make-demo.sh reuses docs/demo-raw.mp4 instead of recording again.
 set -euo pipefail
