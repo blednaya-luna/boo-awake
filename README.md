@@ -24,6 +24,9 @@ boo --help        # usage; boo --version prints the version
 Quit with `q`, `Esc` or `Ctrl+C`. Sleep is allowed again the moment `boo` exits. For more
 than 7 days, run `boo` without a timer.
 
+`Ctrl+Z` suspends `boo` like any terminal program: `caffeinate` stops, so your Mac can
+sleep. `fg` brings the ghost back, and the timer goes on from where it was.
+
 When a timer runs out, `caffeinate` stops right away, but the ghost stays on screen: it
 turns to face you, closes its eyes and starts snoring `z z Z` until you press `q`. That way
 you can see that the timer ended and your Mac is free to sleep.

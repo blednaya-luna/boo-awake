@@ -440,8 +440,8 @@ func writeAll(_ bytes: [UInt8], finish: Bool = false) {
                 return
             }
             // A write blocked on a terminal that stopped reading returns early on a signal
-            // (handlers are installed without SA_RESTART); give up so boo can quit.
-            if quitFlag != 0 && !finish { return }
+            // (handlers are installed without SA_RESTART); give up so boo can quit or suspend.
+            if (quitFlag != 0 || suspendFlag != 0) && !finish { return }
         }
     }
 }
@@ -653,22 +653,24 @@ func termSize() -> (Int, Int) {
 }
 
 /// caffeinate watches our pid (-w), so it exits with boo even if boo crashes.
-/// Without caffeinate boo would keep nothing awake, so it refuses to run.
-func startCaffeinate(seconds: Int?) -> Process {
+/// Returns nil if it can't start; without it boo would keep nothing awake, so callers quit.
+func startCaffeinate(seconds: Int?) -> Process? {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: CAFFEINATE_PATH)
     var args = ["-dims", "-w", String(getpid())]
     if let s = seconds { args += ["-t", String(s + CAFFEINATE_TIMEOUT_MARGIN)] }
     p.arguments = args
-    do { try p.run() } catch {
-        fail("can't start \(CAFFEINATE_PATH), so there is nothing to keep your Mac awake")
-    }
+    do { try p.run() } catch { return nil }
     return p
 }
 
-// Set from a signal handler, so it has to be a plain global.
+let CAFFEINATE_MISSING = "can't start \(CAFFEINATE_PATH), so there is nothing to keep your Mac awake"
+
+// Set from signal handlers, so they have to be plain globals.
 nonisolated(unsafe) var quitFlag: sig_atomic_t = 0
+nonisolated(unsafe) var suspendFlag: sig_atomic_t = 0
 func onSignal(_ sig: Int32) { quitFlag = 1 }
+func onSuspend(_ sig: Int32) { suspendFlag = 1 }
 
 // MARK: - Keys
 
@@ -789,23 +791,23 @@ if isatty(STDIN_FILENO) == 0 || isatty(STDOUT_FILENO) == 0 {
     fail("needs an interactive terminal; stdin and stdout must not be redirected")
 }
 
-let caffeinate = startCaffeinate(seconds: duration)
+guard var caffeinate = startCaffeinate(seconds: duration) else { fail(CAFFEINATE_MISSING) }
 var caffeinateDied = false
 
 // signal() on macOS sets SA_RESTART, which would restart a blocked write() forever.
-var quitAction = sigaction()
-quitAction.__sigaction_u.__sa_handler = onSignal
-sigemptyset(&quitAction.sa_mask)
-quitAction.sa_flags = 0
-for sig in [SIGINT, SIGQUIT, SIGTERM, SIGHUP] { sigaction(sig, &quitAction, nil) }
+func handle(_ signals: [Int32], with handler: @escaping @convention(c) (Int32) -> Void) {
+    var action = sigaction()
+    action.__sigaction_u.__sa_handler = handler
+    sigemptyset(&action.sa_mask)
+    action.sa_flags = 0
+    for sig in signals { sigaction(sig, &action, nil) }
+}
+handle([SIGINT, SIGQUIT, SIGTERM, SIGHUP], with: onSignal)
+handle([SIGTSTP], with: onSuspend)
 
 var oldTerm = termios()
 tcgetattr(STDIN_FILENO, &oldTerm)
-var rawTerm = oldTerm
-rawTerm.c_lflag &= ~tcflag_t(ICANON | ECHO)
-// Without IXON, Ctrl+S is just a key: it can't pause output and leave boo stuck in write().
-rawTerm.c_iflag &= ~tcflag_t(IXON)
-tcsetattr(STDIN_FILENO, TCSADRAIN, &rawTerm)
+var onScreen = false
 
 // A crash would leave the terminal raw and on the alternate screen. The handler may only make
 // plain system calls, so what it needs is copied into raw memory up front.
@@ -826,11 +828,35 @@ sigemptyset(&crashAction.sa_mask)
 crashAction.sa_flags = 0
 for sig in [SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP] { sigaction(sig, &crashAction, nil) }
 
-writeStr("\(PUSH_TITLE)\(ESC)]0;boo\u{07}")
-writeStr(ENTER_SCREEN)
+/// Raw input, alternate screen, title. Run again after a resume, since the shell may have
+/// changed the terminal settings in the meantime.
+func enterScreen() {
+    tcgetattr(STDIN_FILENO, &oldTerm)
+    crashTerm.pointee = oldTerm
+    var rawTerm = oldTerm
+    rawTerm.c_lflag &= ~tcflag_t(ICANON | ECHO)
+    // Without IXON, Ctrl+S is just a key: it can't pause output and leave boo stuck in write().
+    rawTerm.c_iflag &= ~tcflag_t(IXON)
+    tcsetattr(STDIN_FILENO, TCSADRAIN, &rawTerm)
+    writeStr("\(PUSH_TITLE)\(ESC)]0;boo\u{07}")
+    writeStr(ENTER_SCREEN)
+    onScreen = true
+}
+
+func leaveScreen() {
+    guard onScreen else { return }
+    // If the terminal stopped reading, drop the unread frame so the cleanup fits in the buffer.
+    tcflush(STDOUT_FILENO, TCOFLUSH)
+    tcsetattr(STDIN_FILENO, TCSANOW, &oldTerm)
+    writeAll(EXIT_SCREEN, finish: true)
+    onScreen = false
+}
+
+enterScreen()
 
 let pinfo = ProcessInfo.processInfo
 let start = pinfo.systemUptime
+var pausedFor = 0.0  // time spent suspended with Ctrl+Z; neither the timer nor the clock runs
 var lastFrame = start
 var size = (0, 0)
 var stars: [Star] = []
@@ -838,9 +864,45 @@ var endT: Double? = nil
 var buf = [UInt8]()
 buf.reserveCapacity(FRAME_BUFFER_CAPACITY)
 
+/// Ctrl+Z: hand the terminal back and let the Mac sleep while boo is stopped. After fg, boo
+/// takes the terminal again first, so a boo resumed with bg stops right there (SIGTTOU)
+/// instead of keeping the Mac awake from the background.
+func suspend() {
+    suspendFlag = 0
+    let stoppedAt = pinfo.systemUptime
+    let wasAwake = endT == nil
+    if caffeinate.isRunning {
+        caffeinate.terminate()
+        caffeinate.waitUntilExit()
+    }
+    leaveScreen()
+    signal(SIGTSTP, SIG_DFL)
+    raise(SIGTSTP)  // boo stops here until fg
+    handle([SIGTSTP], with: onSuspend)
+    if quitFlag != 0 { return }  // killed while stopped; the terminal is already restored
+    enterScreen()
+    size = (0, 0)  // redraw everything
+    let paused = pinfo.systemUptime - stoppedAt
+    pausedFor += paused
+    lastFrame += paused
+    if wasAwake {
+        let elapsed = pinfo.systemUptime - start - pausedFor
+        let left = duration.map { max(1, Int((Double($0) - elapsed).rounded(.up))) }
+        guard let c = startCaffeinate(seconds: left) else {
+            leaveScreen()
+            fail(CAFFEINATE_MISSING)
+        }
+        caffeinate = c
+    }
+}
+
 mainLoop: while quitFlag == 0 {
+    if suspendFlag != 0 {
+        suspend()
+        continue
+    }
     let now = pinfo.systemUptime
-    let t = now - start
+    let t = now - start - pausedFor
     let dt = now - lastFrame
     lastFrame = now
 
@@ -887,11 +949,8 @@ mainLoop: while quitFlag == 0 {
 }
 
 if caffeinate.isRunning { caffeinate.terminate() }
-// If the terminal stopped reading, drop the unread frame so the cleanup below fits in the buffer.
-tcflush(STDOUT_FILENO, TCOFLUSH)
-tcsetattr(STDIN_FILENO, TCSANOW, &oldTerm)
-writeAll(EXIT_SCREEN, finish: true)
-let awakeFor = endT != nil ? Double(duration ?? 0) : pinfo.systemUptime - start
+leaveScreen()
+let awakeFor = endT != nil ? Double(duration ?? 0) : pinfo.systemUptime - start - pausedFor
 if caffeinateDied {
     fail("caffeinate stopped on its own after \(clock(awakeFor)); your Mac can sleep again")
 }
