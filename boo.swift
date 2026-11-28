@@ -714,6 +714,19 @@ func quitRequested() -> Bool {
             i += 1
             continue
         }
+        if i + 1 < bytes.count && bytes[i + 1] == ESC_BYTE {
+            // ESC ESC [ or ESC ESC O is Alt+arrow from terminals that send Alt as an Esc
+            // prefix; any other ESC ESC is Esc pressed twice
+            if i + 2 == bytes.count {
+                guard readAvailable(&bytes, waitMs: ESC_WAIT_MS) else { return true }
+            }
+            guard i + 2 < bytes.count,
+                  bytes[i + 2] == UInt8(ascii: "[") || bytes[i + 2] == UInt8(ascii: "O") else {
+                return true
+            }
+            i += 1
+            continue
+        }
         var end = escapeSequenceEnd(bytes, i)
         if end == nil {
             // terminals may send a sequence in pieces; only silence means a lone Esc
