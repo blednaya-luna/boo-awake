@@ -418,7 +418,9 @@ func xterm256(_ r: Int, _ g: Int, _ b: Int) -> Int {
     return Int(max(0.0, min(255.0, x)))
 }
 
-func writeAll(_ bytes: [UInt8]) {
+/// Writes all of `bytes`, but gives up once boo is quitting, unless `finish` is set: the
+/// exit cleanup has to reach the terminal whole.
+func writeAll(_ bytes: [UInt8], finish: Bool = false) {
     bytes.withUnsafeBufferPointer { p in
         guard let base = p.baseAddress else { return }
         var off = 0
@@ -436,7 +438,7 @@ func writeAll(_ bytes: [UInt8]) {
             }
             // A write blocked on a terminal that stopped reading returns early on a signal
             // (handlers are installed without SA_RESTART); give up so boo can quit.
-            if quitFlag != 0 { return }
+            if quitFlag != 0 && !finish { return }
         }
     }
 }
@@ -853,9 +855,7 @@ if caffeinate.isRunning { caffeinate.terminate() }
 // buffer; SYNC_END first, in case the drop cut an escape sequence in half.
 tcflush(STDOUT_FILENO, TCOFLUSH)
 tcsetattr(STDIN_FILENO, TCSANOW, &oldTerm)
-writeAll(SYNC_END)
-writeStr(LEAVE_SCREEN)
-writeStr("\(ESC)]0;\u{07}\(POP_TITLE)")
+writeAll(SYNC_END + Array("\(LEAVE_SCREEN)\(ESC)]0;\u{07}\(POP_TITLE)".utf8), finish: true)
 let awakeFor = endT != nil ? Double(duration ?? 0) : pinfo.systemUptime - start
 if caffeinateDied {
     fail("caffeinate stopped on its own after \(clock(awakeFor)); your Mac can sleep again")
