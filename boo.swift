@@ -47,6 +47,7 @@ let SLEEP_BOB_DAMPING = 0.8
 
 // Layout, in terminal cells
 let MIN_SCENE = (cols: 12, rows: 8)   // smaller windows get only the status line
+let MAX_SCENE = (cols: 2000, rows: 600)  // larger ones get a scene this big in the top left
 let GHOST_ROWS = (min: 8, max: 30, margin: 6)
 let GHOST_MIN_ROWS_NARROW = 4
 let GHOST_SIDE_MARGIN = 2
@@ -645,7 +646,8 @@ func clock(_ seconds: Double) -> String {
 func termSize() -> (Int, Int) {
     var w = winsize()
     if ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0 && w.ws_col > 0 && w.ws_row > 0 {
-        return (Int(w.ws_col), Int(w.ws_row))
+        // every frame costs time and memory per cell; a huge window would freeze boo
+        return (min(Int(w.ws_col), MAX_SCENE.cols), min(Int(w.ws_row), MAX_SCENE.rows))
     }
     return DEFAULT_TERM_SIZE
 }
