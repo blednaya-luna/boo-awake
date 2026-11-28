@@ -39,7 +39,8 @@ you can see that the timer ended and your Mac is free to sleep.
 
 By default `boo` picks `mono` if `NO_COLOR` is set, otherwise `full` if `COLORTERM` is
 `truecolor` or `24bit`, otherwise `256`. To choose by hand, pass `--color=full`,
-`--color=256` or `--color=mono`.
+`--color=256` or `--color=mono`. Inside tmux `COLORTERM` is often lost, so `boo`
+falls back to 256 colors; pass `--color=full` if your terminal supports 24-bit color.
 
 ## Install
 
