@@ -19,7 +19,8 @@ What it covers: quit keys and escape sequences, Ctrl+S, a terminal that stops re
 restoring the terminal settings, closing the terminal, Ctrl+\, crash signals, a stack
 overflow, a Swift `fatalError` and its message, Ctrl+Z with `fg`, `bg`, `kill` and a crash
 while stopped, huge windows, a non-blocking stdout, a signal just before a blocked write,
-the timer, and caffeinate missing or killed.
+the timer, caffeinate missing or killed, and what caffeinate gets as stdin, stdout and
+stderr after `fg`.
 
 Some failures can't be caused from outside the program: a signal that lands just before a
 `write()` that will block, a Swift `fatalError`, a stack overflow. For those `bootest.py`

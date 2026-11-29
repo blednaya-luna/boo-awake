@@ -480,6 +480,42 @@ def suspend_bg_and_kill():
         job.close()
 
 
+def open_files(pid, fds="0-2"):
+    """{fd: name} of a process's open files, as lsof names them (a pipe gets a kernel address)."""
+    r = subprocess.run(["/usr/sbin/lsof", "-p", str(pid), "-a", "-d", fds, "-F", "fn"],
+                       capture_output=True, text=True).stdout
+    files, fd = {}, None
+    for line in r.splitlines():
+        if line[:1] == "f":
+            fd = line[1:]
+        elif line[:1] == "n" and fd is not None:
+            files[fd] = line[1:]
+    return files
+
+
+@test
+def caffeinate_stdio():
+    job = Job()
+    job.stops = 0
+    job.term.drain(1.0)
+    cafs = job.caffeinates()
+    first = open_files(int(cafs[0].split()[0])) if cafs else {}
+    check("caffeinate at start: stdin, stdout, stderr are the terminal",
+          len(first) == 3 and all(n.startswith("/dev/tty") for n in first.values()), str(first))
+    ctrl_z(job, "caffeinate stdio")
+    fg(job, "caffeinate stdio")
+    cafs = job.caffeinates()
+    again = open_files(int(cafs[0].split()[0])) if cafs else {}
+    check("caffeinate after fg: the same stdin, stdout, stderr as at start", again == first,
+          f"start {first}, after fg {again}")
+    every = open_files(int(cafs[0].split()[0]), "0-255") if cafs else {}
+    check("caffeinate after fg: no other descriptors of boo's", sorted(every) == ["0", "1", "2"],
+          str(every))
+    job.term.send(b"q")
+    job.wait_for(lambda: job.last("exited") is not None)
+    job.close()
+
+
 def rss_mb(pid):
     r = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout
     return int(r.strip() or 0) / 1024

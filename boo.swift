@@ -665,10 +665,12 @@ func termSize() -> (Int, Int) {
 /// boo's timer stops it, and a second timer of caffeinate's own could run out first after
 /// the Mac slept with the lid closed (boo's clock doesn't run during sleep).
 /// Returns nil if it can't start; without it boo would keep nothing awake, so callers quit.
-func startCaffeinate() -> Process? {
+/// `stderr` is boo's own one: on screen fd 2 is a pipe that only gets shown when boo leaves.
+func startCaffeinate(stderr: Int32 = STDERR_FILENO) -> Process? {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: CAFFEINATE_PATH)
     p.arguments = ["-dims", "-w", String(getpid())]
+    p.standardError = FileHandle(fileDescriptor: stderr, closeOnDealloc: false)
     do { try p.run() } catch { return nil }
     return p
 }
@@ -970,7 +972,7 @@ func suspend() {
     pausedFor += paused
     lastFrame += paused
     if wasAwake {
-        guard let c = startCaffeinate() else {
+        guard let c = startCaffeinate(stderr: catchesStderr ? realStderr : STDERR_FILENO) else {
             leaveScreen()
             fail(CAFFEINATE_MISSING)
         }
