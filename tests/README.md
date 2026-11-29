@@ -16,8 +16,14 @@ kills only processes it started, and keeps temporary files in the system temp fo
 
 What it covers: quit keys and escape sequences, Ctrl+S, a terminal that stops reading,
 restoring the terminal settings, closing the terminal, Ctrl+\, crash signals, Ctrl+Z with
-`fg`, `bg` and `kill`, huge windows, a non-blocking stdout, the timer, and caffeinate
-missing or killed.
+`fg`, `bg` and `kill`, huge windows, a non-blocking stdout, a signal just before a blocked
+write, the timer, and caffeinate missing or killed.
+
+Some failures can't be caused from outside the program: a signal that lands just before a
+`write()` that will block, a Swift `fatalError`, a stack overflow. For those `bootest.py`
+builds a copy of `../boo.swift` with test hooks (needs `swiftc`, takes a few seconds) and
+picks the hook with `BOO_TEST_HOOK`. `boo.swift` itself has no hooks, so these tests check
+the source next to them, not the binary given on the command line.
 
 `jobshell.py` is a tiny job-control shell for the Ctrl+Z tests. A program started straight
 from `forkpty` has an orphaned process group, and the kernel drops Ctrl+Z for those, so

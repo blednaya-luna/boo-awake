@@ -580,6 +580,88 @@ def caffeinate_missing():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ---------------------------------------------------------------- hooked build
+#
+# Some failures can't be caused from outside: a signal landing just before write(), a Swift
+# fatalError, a stack overflow. For those the bench builds a copy of boo.swift with test
+# hooks, chosen at run time by BOO_TEST_HOOK. boo.swift itself has no hooks.
+
+SOURCE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "boo.swift")
+HOOK_GLOBALS = """
+// ---- test hooks added by tests/bootest.py
+let testHook = ProcessInfo.processInfo.environment["BOO_TEST_HOOK"] ?? ""
+let testStart = ProcessInfo.processInfo.systemUptime
+nonisolated(unsafe) var testRaceArmed = testHook == "race"
+"""
+# Before the write() in writeAll: once, a second after the start, stop the terminal's output
+# (like Ctrl+S with IXON) and get SIGTERM before the write that will now have to wait.
+HOOK_WRITE = """\
+            if testRaceArmed && !finish && ProcessInfo.processInfo.systemUptime - testStart > 1.0 {
+                testRaceArmed = false
+                tcflow(STDOUT_FILENO, TCOOFF)
+                raise(SIGTERM)
+            }
+"""
+# Right after boo enters the screen.
+HOOK_SCREEN = """
+if testHook == "fatal" { usleep(300_000); fatalError("boo test: crash on screen") }
+if testHook == "overflow" {
+    usleep(300_000)
+    func down(_ n: Int) -> Int { return n < 0 ? 0 : down(n + 1) + 1 }
+    print(down(0))
+}
+"""
+_hooked = []
+
+
+def hooked_binary():
+    """Path to boo.swift built with the hooks above (once per run), or None."""
+    if _hooked:
+        return _hooked[0]
+    src = open(SOURCE).read()
+    write_at = re.search(r"^ *let n = write\(", src, re.M)
+    screen_at = src.find("\nenterScreen()\n")
+    assert write_at and screen_at > 0 and "\nimport Foundation\n" in src, "hook points moved"
+    src = src[:write_at.start()] + HOOK_WRITE + src[write_at.start():]
+    screen_at = src.find("\nenterScreen()\n") + len("\nenterScreen()\n")
+    src = src[:screen_at] + HOOK_SCREEN + src[screen_at:]
+    src = src.replace("\nimport Foundation\n", "\nimport Foundation\n" + HOOK_GLOBALS, 1)
+    tmp = tempfile.mkdtemp(prefix="boo-test-")
+    path = os.path.join(tmp, "main.swift")
+    open(path, "w").write(src)
+    # -Onone keeps the endless recursion from being turned into a loop
+    r = subprocess.run(["swiftc", "-Onone", "-swift-version", "5", path, "-o",
+                        os.path.join(tmp, "boo-hooked")], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stderr[-2000:])
+    _hooked.append(os.path.join(tmp, "boo-hooked") if r.returncode == 0 else None)
+    return _hooked[0]
+
+
+def hooked(hook, **kw):
+    binary = hooked_binary()
+    check(f"hooked build of {os.path.basename(SOURCE)} compiles", binary)
+    return Boo(binary=binary, env={"BOO_TEST_HOOK": hook}, **kw) if binary else None
+
+
+@test
+def signal_before_write():
+    b = hooked("race", hold=True)
+    if not b:
+        return
+    b.drain(0.8)
+    t = time.time()
+    exited = b.wait(3.0)
+    check("signal just before a blocked write: boo still quits", exited,
+          f"stat {b.stat()} after {time.time() - t:.1f} s")
+    termios.tcflow(b.fd, termios.TCOON)  # let the terminal take output again
+    b.wait(3.0)
+    d = b.data()
+    check("signal just before a blocked write: exits 0, cleanup and message written",
+          b.exit_code() == 0 and LEAVE in d and b"kept awake" in d, f"exit {b.exit_code()}")
+    b.close()
+
+
 def main():
     global BIN
     if len(sys.argv) < 2:

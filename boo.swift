@@ -425,27 +425,30 @@ func xterm256(_ r: Int, _ g: Int, _ b: Int) -> Int {
     return Int(max(0.0, min(255.0, x)))
 }
 
-/// Writes all of `bytes`, but gives up once boo is quitting, unless `finish` is set: the
-/// exit cleanup has to reach the terminal whole.
+/// Writes all of `bytes`, but gives up once boo is quitting or suspending, unless `finish` is
+/// set: the exit cleanup has to reach the terminal whole.
+///
+/// A terminal that stops reading must not keep boo from quitting. screenFd is non-blocking,
+/// so write() never sleeps; boo waits only in poll(), which the signal handlers wake through
+/// the wake pipe even if the signal came just before the wait.
 func writeAll(_ bytes: [UInt8], finish: Bool = false) {
     bytes.withUnsafeBufferPointer { p in
         guard let base = p.baseAddress else { return }
         var off = 0
+        var fds = [pollfd(fd: screenFd, events: Int16(POLLOUT), revents: 0),
+                   pollfd(fd: wakeRead, events: Int16(POLLIN), revents: 0)]
         while off < p.count {
-            let n = write(STDOUT_FILENO, base + off, p.count - off)
+            if (quitFlag != 0 || suspendFlag != 0) && !finish { return }
+            let n = write(screenFd, base + off, p.count - off)
             if n > 0 {
                 off += n
             } else if n < 0 && errno == EAGAIN {
-                // another program left the terminal non-blocking; wait until it takes more
-                var pfd = pollfd(fd: STDOUT_FILENO, events: Int16(POLLOUT), revents: 0)
-                _ = poll(&pfd, 1, -1)
+                _ = poll(&fds, finish ? 1 : 2, -1)
+                if fds[1].revents != 0 { drainWakePipe() }
             } else if n < 0 && errno != EINTR {
                 quitFlag = 1  // the terminal is gone; drawing for nobody would never end
                 return
             }
-            // A write blocked on a terminal that stopped reading returns early on a signal
-            // (handlers are installed without SA_RESTART); give up so boo can quit or suspend.
-            if (quitFlag != 0 || suspendFlag != 0) && !finish { return }
         }
     }
 }
@@ -675,8 +678,25 @@ let CAFFEINATE_MISSING = "can't start \(CAFFEINATE_PATH), so there is nothing to
 // Set from signal handlers, so they have to be plain globals.
 nonisolated(unsafe) var quitFlag: sig_atomic_t = 0
 nonisolated(unsafe) var suspendFlag: sig_atomic_t = 0
-func onSignal(_ sig: Int32) { quitFlag = 1 }
-func onSuspend(_ sig: Int32) { suspendFlag = 1 }
+// Both ends are non-blocking: a handler never waits, and draining stops when it is empty.
+nonisolated(unsafe) var wakeRead: Int32 = -1
+nonisolated(unsafe) var wakeWrite: Int32 = -1
+// The terminal opened again for boo alone. O_NONBLOCK on stdout would be shared with the
+// shell and stay set if boo were killed; on this one it is boo's own. stdout if that fails.
+nonisolated(unsafe) var screenFd: Int32 = STDOUT_FILENO
+
+func wakeUp() {
+    let saved = errno  // the interrupted code may be about to read errno
+    var byte: UInt8 = 0
+    _ = write(wakeWrite, &byte, 1)
+    errno = saved
+}
+func drainWakePipe() {
+    var chunk = [UInt8](repeating: 0, count: 64)
+    while read(wakeRead, &chunk, chunk.count) > 0 {}
+}
+func onSignal(_ sig: Int32) { quitFlag = 1; wakeUp() }
+func onSuspend(_ sig: Int32) { suspendFlag = 1; wakeUp() }
 
 // MARK: - Keys
 
@@ -799,6 +819,18 @@ if let arg = durationArg {
 if isatty(STDIN_FILENO) == 0 || isatty(STDOUT_FILENO) == 0 {
     fail("needs an interactive terminal; stdin and stdout must not be redirected")
 }
+
+if let name = ttyname(STDOUT_FILENO) {
+    let fd = open(name, O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC)
+    if fd >= 0 { screenFd = fd }
+}
+var wakePipe: [Int32] = [-1, -1]
+if pipe(&wakePipe) != 0 { fail("can't create a pipe") }
+for fd in wakePipe {
+    _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+    _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+}
+(wakeRead, wakeWrite) = (wakePipe[0], wakePipe[1])
 
 guard var caffeinate = startCaffeinate() else { fail(CAFFEINATE_MISSING) }
 var caffeinateDied = false
