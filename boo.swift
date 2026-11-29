@@ -908,7 +908,7 @@ func suspend() {
     }
 }
 
-mainLoop: while quitFlag == 0 {
+while quitFlag == 0 {
     if suspendFlag != 0 {
         suspend()
         continue
@@ -920,7 +920,7 @@ mainLoop: while quitFlag == 0 {
 
     if endT == nil && !caffeinate.isRunning {
         caffeinateDied = true
-        break mainLoop
+        break
     }
     if let d = duration, t >= Double(d), endT == nil {
         endT = t
@@ -929,7 +929,7 @@ mainLoop: while quitFlag == 0 {
     }
     let ending: Double? = endT.map { t - $0 }
 
-    if quitRequested() { break mainLoop }
+    if quitRequested() { break }
 
     let cur = termSize()
     if cur != size {
