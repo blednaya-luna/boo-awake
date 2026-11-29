@@ -850,7 +850,7 @@ handle([SIGTSTP], with: onSuspend)
 
 var oldTerm = termios()
 tcgetattr(STDIN_FILENO, &oldTerm)
-var onScreen = false
+nonisolated(unsafe) var onScreen = false  // read by the crash handler, like quitFlag
 
 // While boo is on screen, stderr goes into a pipe: what lands there, a Swift fatal error say,
 // would go to the alternate screen and vanish with it. It is shown once boo leaves the screen.
