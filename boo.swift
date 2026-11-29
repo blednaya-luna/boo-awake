@@ -874,7 +874,7 @@ var lastFrame = start
 var nextFrame = start
 var size = (0, 0)
 var stars: [Star] = []
-var endT: Double? = nil
+var timeUp: (at: Double, length: Int)? = nil  // set when the timer runs out
 var buf = [UInt8]()
 buf.reserveCapacity(FRAME_BUFFER_CAPACITY)
 
@@ -884,7 +884,7 @@ buf.reserveCapacity(FRAME_BUFFER_CAPACITY)
 func suspend() {
     suspendFlag = 0
     let stoppedAt = pinfo.systemUptime
-    let wasAwake = endT == nil
+    let wasAwake = timeUp == nil
     if caffeinate.isRunning {
         caffeinate.terminate()
         caffeinate.waitUntilExit()
@@ -918,16 +918,16 @@ while quitFlag == 0 {
     let dt = now - lastFrame
     lastFrame = now
 
-    if endT == nil && !caffeinate.isRunning {
+    if timeUp == nil && !caffeinate.isRunning {
         caffeinateDied = true
         break
     }
-    if let d = duration, t >= Double(d), endT == nil {
-        endT = t
+    if let d = duration, t >= Double(d), timeUp == nil {
+        timeUp = (t, d)
         // time's up: let the Mac sleep, but keep the ghost on screen until q
         if caffeinate.isRunning { caffeinate.terminate() }
     }
-    let ending: Double? = endT.map { t - $0 }
+    let ending: Double? = timeUp.map { t - $0.at }
 
     if quitRequested() { break }
 
@@ -939,8 +939,8 @@ while quitFlag == 0 {
     }
 
     var status: String
-    if ending != nil {
-        status = "caffeinate off  ·  sleep allowed  ·  was awake \(clock(Double(duration ?? 0)))  ·  q to quit"
+    if let up = timeUp {
+        status = "caffeinate off  ·  sleep allowed  ·  was awake \(clock(Double(up.length)))  ·  q to quit"
     } else {
         status = "caffeinate on  ·  \(clock(t))"
         if let d = duration { status += "  ·  left \(clock(Double(d) - t))" }
@@ -967,7 +967,7 @@ while quitFlag == 0 {
 
 if caffeinate.isRunning { caffeinate.terminate() }
 leaveScreen()
-let awakeFor = endT != nil ? Double(duration ?? 0) : pinfo.systemUptime - start - pausedFor
+let awakeFor = timeUp.map { Double($0.length) } ?? pinfo.systemUptime - start - pausedFor
 if caffeinateDied {
     fail("caffeinate stopped on its own after \(clock(awakeFor)); your Mac can sleep again")
 }
