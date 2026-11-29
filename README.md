@@ -63,6 +63,13 @@ mkdir -p ~/.local/bin
 mv boo ~/.local/bin/    # or anywhere on your PATH
 ```
 
+If `boo` then says "command not found", `~/.local/bin` is not on your PATH yet. Add it
+for zsh, the default shell on macOS, and open a new terminal window:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
+
 ## Requirements
 
 - **macOS.** `boo` uses the built-in `/usr/bin/caffeinate`.
