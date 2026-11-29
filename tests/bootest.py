@@ -681,6 +681,26 @@ def stack_overflow():
         b.close()
 
 
+@test
+def crash_while_stopped():
+    job = Job()
+    job.stops = 0
+    job.term.drain(1.0)
+    ctrl_z(job, "crash while stopped")
+    m = job.term.mark()
+    job.command("kill+cont 11")
+    job.wait_for(lambda: job.last("exited") is not None)
+    ex = job.last("exited")
+    check("stopped, SIGSEGV+SIGCONT: dies by SIGSEGV",
+          ex is not None and ex["code"] == -signal.SIGSEGV, str(ex))
+    job.term.drain(0.3)
+    d = job.term.since(m)
+    # the screen was already left on Ctrl+Z; leaving it again would pop the title once more
+    check("stopped, SIGSEGV+SIGCONT: doesn't leave the screen again",
+          LEAVE not in d and b"\x1b[23;0t" not in d, repr(d[-120:]))
+    job.close()
+
+
 def main():
     global BIN
     if len(sys.argv) < 2:

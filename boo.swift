@@ -858,9 +858,13 @@ let crashScreen = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: EXIT_SCRE
 _ = crashScreen.initialize(from: EXIT_SCREEN)
 var crashAction = sigaction()
 crashAction.__sigaction_u.__sa_handler = { sig in
-    tcflush(STDOUT_FILENO, TCOFLUSH)
-    _ = write(STDOUT_FILENO, crashScreen.baseAddress, crashScreen.count)
-    tcsetattr(STDIN_FILENO, TCSANOW, crashTerm)
+    // Off screen (suspended, or already cleaned up) the terminal is the shell's: leave it be.
+    // Touching it from the background would also stop boo on SIGTTOU instead of crashing.
+    if onScreen {
+        tcflush(STDOUT_FILENO, TCOFLUSH)
+        _ = write(STDOUT_FILENO, crashScreen.baseAddress, crashScreen.count)
+        tcsetattr(STDIN_FILENO, TCSANOW, crashTerm)
+    }
     // SA_RESETHAND doesn't cover SIGILL and SIGTRAP, so put the default back by hand
     signal(sig, SIG_DFL)
     raise(sig)  // delivered on return, so boo still crashes with the original signal
