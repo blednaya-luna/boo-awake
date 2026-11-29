@@ -300,11 +300,12 @@ func face(_ u: Double, _ v: Double, _ t: Double, _ blink: Double, _ theta: Doubl
     return min(r - abs(ub), bottom - v)
 }
 
-func ghost(_ u: Double, _ v: Double, _ t: Double, _ p: Pose) -> (body: Double, holes: Double,
+/// Holes are nil this far outside the body: there is no face to cut out.
+func ghost(_ u: Double, _ v: Double, _ t: Double, _ p: Pose) -> (body: Double, holes: Double?,
                                                                    pink: Double) {
     let body = bodyD(u, v, t, p.theta)
     if body < -FACE_REACH {
-        return (body, -1.0, 0.0)
+        return (body, nil, 0.0)
     }
     let a = face(u, v, t, p.blink, p.theta, p.faceA)
     if p.mix > 0 {
@@ -529,8 +530,10 @@ func render(_ buf: inout [UInt8], _ cols: Int, _ rows: Int, _ t: Double, _ dt: D
                     && y >= oy - OUTLINE_SEARCH.rows && y <= oy + gh + OUTLINE_SEARCH.rows {
                     let u = (Double(x - ox) / dgw * 2 - 1) * U_EXTENT - p.sway
                     let g = ghost(u, v, t, p)
-                    let cov = smooth(-aa * 0.5, aa, g.body)
-                        * (1.0 - smooth(-aa * 0.5, aa * HOLE_EDGE_SCALE, g.holes))
+                    var cov = smooth(-aa * 0.5, aa, g.body)
+                    if let holes = g.holes {
+                        cov *= 1.0 - smooth(-aa * 0.5, aa * HOLE_EDGE_SCALE, holes)
+                    }
                     if cov > MIN_COVERAGE {
                         let shimmer = unitWave(SHIMMER.phase(u, v, t))
                         let sd = (u + v * SWEEP.slant) - sweepPos
