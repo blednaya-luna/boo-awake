@@ -54,7 +54,7 @@ boo --help        # справка; boo --version покажет версию
 brew install blednaya-luna/tap/boo-awake
 ```
 
-Или соберите из исходников (нужен Xcode или Command Line Tools, Swift 5.10+):
+Или соберите из исходников (нужен Xcode или Command Line Tools; проверено на Swift 6.4):
 
 ```bash
 git clone https://github.com/blednaya-luna/boo-awake.git

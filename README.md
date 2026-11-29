@@ -53,7 +53,7 @@ With Homebrew:
 brew install blednaya-luna/tap/boo-awake
 ```
 
-Or build from source (needs Xcode or the Command Line Tools, Swift 5.10+):
+Or build from source (needs Xcode or the Command Line Tools; tested with Swift 6.4):
 
 ```bash
 git clone https://github.com/blednaya-luna/boo-awake.git
