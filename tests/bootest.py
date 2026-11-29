@@ -662,6 +662,25 @@ def signal_before_write():
     b.close()
 
 
+def crashed(b, name, sigs, secs=10):
+    b.wait(secs)
+    st = b.status
+    died = st is not None and os.WIFSIGNALED(st) and os.WTERMSIG(st) in sigs
+    check(f"{name}: dies by {' or '.join(signal.Signals(s).name for s in sigs)}", died,
+          f"status {st}")
+    check(f"{name}: leaves alt screen, shows cursor", LEAVE in b.data() and b"\x1b[?25h" in b.data())
+    check(f"{name}: termios restored", b.termios_now() == b.initial_termios)
+    no_caffeinate_left(name, b, 0.3)
+
+
+@test
+def stack_overflow():
+    b = hooked("overflow")
+    if b:
+        crashed(b, "stack overflow", (signal.SIGSEGV, signal.SIGBUS))
+        b.close()
+
+
 def main():
     global BIN
     if len(sys.argv) < 2:

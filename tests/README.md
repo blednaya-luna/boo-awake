@@ -15,9 +15,9 @@ python3 -I tests/fps.py ./old-boo ./boo      # compare two builds
 kills only processes it started, and keeps temporary files in the system temp folder.
 
 What it covers: quit keys and escape sequences, Ctrl+S, a terminal that stops reading,
-restoring the terminal settings, closing the terminal, Ctrl+\, crash signals, Ctrl+Z with
-`fg`, `bg` and `kill`, huge windows, a non-blocking stdout, a signal just before a blocked
-write, the timer, and caffeinate missing or killed.
+restoring the terminal settings, closing the terminal, Ctrl+\, crash signals and a stack
+overflow, Ctrl+Z with `fg`, `bg` and `kill`, huge windows, a non-blocking stdout, a signal
+just before a blocked write, the timer, and caffeinate missing or killed.
 
 Some failures can't be caused from outside the program: a signal that lands just before a
 `write()` that will block, a Swift `fatalError`, a stack overflow. For those `bootest.py`

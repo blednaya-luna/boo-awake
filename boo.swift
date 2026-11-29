@@ -866,7 +866,12 @@ crashAction.__sigaction_u.__sa_handler = { sig in
     raise(sig)  // delivered on return, so boo still crashes with the original signal
 }
 sigemptyset(&crashAction.sa_mask)
-crashAction.sa_flags = 0
+// A stack overflow has no stack left to run the handler on, so it gets one of its own.
+var crashStack = stack_t()
+crashStack.ss_size = Int(SIGSTKSZ)
+crashStack.ss_sp = UnsafeMutableRawPointer.allocate(byteCount: crashStack.ss_size, alignment: 16)
+sigaltstack(&crashStack, nil)
+crashAction.sa_flags = SA_ONSTACK
 for sig in [SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP] { sigaction(sig, &crashAction, nil) }
 
 /// Raw input, alternate screen, title. Run again after a resume, since the shell may have
