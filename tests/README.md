@@ -9,6 +9,7 @@ python3 -I tests/bootest.py ./boo            # everything, about 2 minutes
 python3 -I tests/bootest.py ./boo suspend    # only tests whose name contains "suspend"
 python3 -I tests/fps.py ./boo                # frames per second and CPU
 python3 -I tests/fps.py ./old-boo ./boo      # compare two builds
+python3 -I tests/frames.py                   # same frames as before? a few seconds
 ```
 
 `bootest.py` exits with 1 if any check fails. It starts the real `/usr/bin/caffeinate`,
@@ -25,6 +26,28 @@ Some failures can't be caused from outside the program: a signal that lands just
 builds a copy of `../boo.swift` with test hooks (needs `swiftc`, takes a few seconds) and
 picks the hook with `BOO_TEST_HOOK`. `boo.swift` itself has no hooks, so these tests check
 the source next to them, not the binary given on the command line.
+
+## Frames
+
+`frames.py` checks that a change to the code didn't change a single byte of what `boo`
+draws. It cuts `boo.swift` off at `// MARK: - Main`, appends `frames.swift` and builds that.
+The result renders fixed-seed frames for 12 window sizes from 1x1 to 500x150, 139 moments,
+awake and 8 stages of falling asleep, and prints one hash of all the bytes per color mode.
+
+```bash
+python3 -I tests/frames.py                   # boo.swift against the hashes in frames.txt
+python3 -I tests/frames.py --against v0.1.0  # boo.swift against boo.swift at a git revision
+python3 -I tests/frames.py other/boo.swift   # another copy of the source
+python3 -I tests/frames.py --write           # store new hashes after a change meant to
+                                             # look different
+```
+
+`frames.txt` holds the hashes of v0.1.0. Run it before committing anything that touches
+the rendering, and use `--write` only when the frames are meant to change. It relies on
+`render()`, `Star`, `ColorMode` and the star constants, and on everything `render()` needs
+being above the Main section; if those change, change `frames.swift` with them.
+
+## Notes
 
 `jobshell.py` is a tiny job-control shell for the Ctrl+Z tests. A program started straight
 from `forkpty` has an orphaned process group, and the kernel drops Ctrl+Z for those, so
