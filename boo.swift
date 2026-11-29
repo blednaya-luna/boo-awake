@@ -200,7 +200,10 @@ let FRAME_BUFFER_CAPACITY = 1 << 20
 
 // MARK: - Face parts (signed distance, positive = hole)
 
-typealias Part = (_ lu: Double, _ lv: Double, _ blinkOrTime: Double) -> Double
+/// An eye at local coordinates; `blink` is how open the eyes are (1 = open). Not every eye blinks.
+typealias Eye = (_ lu: Double, _ lv: Double, _ blink: Double) -> Double
+/// A mouth at local coordinates; `t` is the time, for mouths that move.
+typealias Mouth = (_ lu: Double, _ lv: Double, _ t: Double) -> Double
 
 func eyeOval(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {
     return ellD(lu, lv, 0, 0, 0.1, max(0.02, 0.15 * blink))
@@ -245,9 +248,9 @@ func mouthSmallSmile(_ lu: Double, _ lv: Double, _ t: Double) -> Double {
 }
 
 struct Face {
-    let leftEye: Part
-    let rightEye: Part
-    let mouth: Part
+    let leftEye: Eye
+    let rightEye: Eye
+    let mouth: Mouth
     let blush: Double
 }
 
