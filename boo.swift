@@ -4,7 +4,7 @@
 
 import Foundation
 
-let VERSION = "0.1.0"
+let VERSION = "0.1.1"
 
 let USAGE = """
 boo — a tiny ghost that keeps your Mac awake (caffeinate) while it floats in the terminal.
