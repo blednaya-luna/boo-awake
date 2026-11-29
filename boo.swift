@@ -850,6 +850,32 @@ var oldTerm = termios()
 tcgetattr(STDIN_FILENO, &oldTerm)
 var onScreen = false
 
+// While boo is on screen, stderr goes into a pipe: what lands there, a Swift fatal error say,
+// would go to the alternate screen and vanish with it. It is shown once boo leaves the screen.
+let realStderr = dup(STDERR_FILENO)
+var errPipe: [Int32] = [-1, -1]
+let catchesStderr = realStderr >= 0 && pipe(&errPipe) == 0
+let (errRead, errWrite) = (errPipe[0], errPipe[1])
+let errChunk = UnsafeMutableRawPointer.allocate(byteCount: 4096, alignment: 1)
+if catchesStderr {
+    for fd in [errRead, errWrite] {  // a full pipe drops the rest instead of blocking the writer
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+    }
+    for fd in [errRead, errWrite, realStderr] { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+}
+
+/// Puts stderr back and shows what was written to it on screen. Only plain system calls and
+/// memory allocated up front: the crash handler calls it too.
+func releaseStderr() {
+    guard catchesStderr else { return }
+    dup2(realStderr, STDERR_FILENO)
+    while true {
+        let n = read(errRead, errChunk, 4096)
+        if n <= 0 { break }
+        _ = write(STDERR_FILENO, errChunk, n)
+    }
+}
+
 // A crash would leave the terminal raw and on the alternate screen. The handler may only make
 // plain system calls, so what it needs is copied into raw memory up front.
 let crashTerm = UnsafeMutablePointer<termios>.allocate(capacity: 1)
@@ -864,6 +890,7 @@ crashAction.__sigaction_u.__sa_handler = { sig in
         tcflush(STDOUT_FILENO, TCOFLUSH)
         _ = write(STDOUT_FILENO, crashScreen.baseAddress, crashScreen.count)
         tcsetattr(STDIN_FILENO, TCSANOW, crashTerm)
+        releaseStderr()
     }
     // SA_RESETHAND doesn't cover SIGILL and SIGTRAP, so put the default back by hand
     signal(sig, SIG_DFL)
@@ -894,6 +921,7 @@ func enterScreen() {
     } while tcsetattr(STDIN_FILENO, TCSADRAIN, &rawTerm) != 0 && errno == EINTR
     writeStr("\(PUSH_TITLE)\(ESC)]0;boo\u{07}")
     writeStr(ENTER_SCREEN)
+    if catchesStderr { dup2(errWrite, STDERR_FILENO) }
     onScreen = true
 }
 
@@ -903,6 +931,7 @@ func leaveScreen() {
     tcflush(STDOUT_FILENO, TCOFLUSH)
     tcsetattr(STDIN_FILENO, TCSANOW, &oldTerm)
     writeAll(EXIT_SCREEN, finish: true)
+    releaseStderr()
     onScreen = false
 }
 

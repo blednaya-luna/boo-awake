@@ -682,6 +682,18 @@ def stack_overflow():
 
 
 @test
+def fatal_error():
+    b = hooked("fatal")
+    if b:
+        crashed(b, "fatalError", (signal.SIGTRAP, signal.SIGILL))
+        d = b.data()
+        after = d[d.rfind(LEAVE):] if LEAVE in d else b""
+        check("fatalError: its message shows after the screen is left",
+              b"Fatal error: boo test: crash on screen" in after, repr(after[-200:]))
+        b.close()
+
+
+@test
 def crash_while_stopped():
     job = Job()
     job.stops = 0
