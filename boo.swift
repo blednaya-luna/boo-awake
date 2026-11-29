@@ -916,7 +916,7 @@ func enterScreen() {
         crashTerm.pointee = oldTerm
         rawTerm = oldTerm
         rawTerm.c_lflag &= ~tcflag_t(ICANON | ECHO)
-        // Without IXON, Ctrl+S is just a key: it can't pause output and leave boo stuck in write().
+        // Without IXON, Ctrl+S is just a key: it can't pause the output and freeze the ghost.
         rawTerm.c_iflag &= ~tcflag_t(IXON)
     } while tcsetattr(STDIN_FILENO, TCSADRAIN, &rawTerm) != 0 && errno == EINTR
     writeStr("\(PUSH_TITLE)\(ESC)]0;boo\u{07}")
