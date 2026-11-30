@@ -7,6 +7,7 @@ needs Python 3.9+ and nothing else.
 swiftc -O -swift-version 5 boo.swift -o boo
 python3 -I tests/bootest.py ./boo            # everything, about 2 minutes
 python3 -I tests/bootest.py ./boo suspend    # only tests whose name contains "suspend"
+python3 -I tests/bootest.py --fallback       # the same tests on the fallback output path
 python3 -I tests/fps.py ./boo                # frames per second and CPU
 python3 -I tests/fps.py ./old-boo ./boo      # compare two builds
 python3 -I tests/frames.py                   # same frames as before? a few seconds
@@ -27,6 +28,12 @@ Some failures can't be caused from outside the program: a signal that lands just
 builds a copy of `../boo.swift` with test hooks (needs `swiftc`, takes a few seconds) and
 picks the hook with `BOO_TEST_HOOK`. `boo.swift` itself has no hooks, so these tests check
 the source next to them, not the binary given on the command line.
+
+`boo` writes to the terminal opened a second time, non-blocking, so a terminal that stops
+reading can't keep it from quitting. If that open fails (the tty belongs to another user,
+say), it writes to plain stdout as 0.1.0 did. `--fallback` builds `../boo.swift` with a hook
+that skips the open and runs every test on that path. One is skipped there: a signal just
+before a blocked write still waits until the terminal reads again.
 
 ## Frames
 

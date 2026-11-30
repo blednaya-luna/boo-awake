@@ -1,4 +1,10 @@
-"""pty test bench for boo (macOS).  usage: python3 -I tests/bootest.py <boo binary> [filter...]
+"""pty test bench for boo (macOS).
+
+usage: python3 -I tests/bootest.py <boo binary> [filter...]
+       python3 -I tests/bootest.py --fallback [filter...]
+
+--fallback runs the same tests on boo.swift built so that it can't open the terminal a
+second time and writes to plain stdout, as when the tty belongs to another user.
 
 Runs boo in pseudo-terminals and checks keys, signals, Ctrl+Z, terminal restore, caffeinate
 handling and odd terminals. See tests/README.md.
@@ -7,6 +13,8 @@ import os, sys, time, select, signal, struct, fcntl, termios, array, subprocess,
 import json, shutil, tempfile
 
 BIN = None  # set by main(); Boo(binary=...) overrides it
+FALLBACK = False  # set by main() for --fallback
+ENV = {}  # added to every boo's environment
 TIOCPTYGNAME = 0x40807453
 LEAVE = b"\x1b[?1049l"
 results = []
@@ -20,6 +28,7 @@ class Boo:
         if pid == 0:
             e = dict(os.environ, COLORTERM="truecolor")
             e.pop("NO_COLOR", None)
+            e.update(ENV)
             e.update(env or {})
             if nonblock:
                 fl = fcntl.fcntl(1, fcntl.F_GETFL)
@@ -480,16 +489,20 @@ def suspend_bg_and_kill():
         job.close()
 
 
-def open_files(pid, fds="0-2"):
-    """{fd: name} of a process's open files, as lsof names them (a pipe gets a kernel address)."""
-    r = subprocess.run(["/usr/sbin/lsof", "-p", str(pid), "-a", "-d", fds, "-F", "fn"],
+def open_files(pid, fds="0-2", flags=False):
+    """{fd: name} of a process's open files, as lsof names them (a pipe gets a kernel address).
+
+    With flags, {fd: (name, open file flags)}: FREAD 1, FWRITE 2, O_NONBLOCK 4."""
+    r = subprocess.run(["/usr/sbin/lsof", "-p", str(pid), "-a", "-d", fds, "-F", "fGn"],
                        capture_output=True, text=True).stdout
-    files, fd = {}, None
+    files, fd, fl = {}, None, 0
     for line in r.splitlines():
         if line[:1] == "f":
-            fd = line[1:]
+            fd, fl = line[1:], 0
+        elif line[:1] == "G":
+            fl = int(line[1:].split(";")[0], 16)
         elif line[:1] == "n" and fd is not None:
-            files[fd] = line[1:]
+            files[fd] = (line[1:], fl) if flags else line[1:]
     return files
 
 
@@ -544,6 +557,23 @@ def huge_window():
     b.send(b"q")
     b.wait(5)
     clean_exit(b, "2000x600")
+    b.close()
+
+
+@test
+def output_path():
+    b = Boo()
+    b.drain(0.6)
+    # screenFd: the terminal opened again, non-blocking (the saved stderr is a plain dup)
+    own = [(fd, n) for fd, (n, fl) in open_files(b.pid, "3-255", flags=True).items()
+           if n.startswith("/dev/tty") and fl & 4]
+    if FALLBACK:
+        check("fallback: boo writes to stdout, no terminal opened again", not own, str(own))
+    else:
+        check("boo opens the terminal again for its output", len(own) == 1, str(own))
+    b.send(b"q")
+    b.wait()
+    clean_exit(b, "output path, q")
     b.close()
 
 
@@ -628,6 +658,7 @@ HOOK_GLOBALS = """
 let testHook = ProcessInfo.processInfo.environment["BOO_TEST_HOOK"] ?? ""
 let testStart = ProcessInfo.processInfo.systemUptime
 nonisolated(unsafe) var testRaceArmed = testHook == "race"
+let testFallback = ProcessInfo.processInfo.environment["BOO_TEST_FALLBACK"] != nil
 """
 # Before the write() in writeAll: once, a second after the start, stop the terminal's output
 # (like Ctrl+S with IXON) and get SIGTERM before the write that will now have to wait.
@@ -647,17 +678,23 @@ if testHook == "overflow" {
     print(down(0))
 }
 """
-_hooked = []
+# BOO_TEST_FALLBACK: don't open the terminal again, write to stdout.
+OWN_TTY = "if let name = ttyname(STDOUT_FILENO) {"
+_hooked = {}
 
 
-def hooked_binary():
-    """Path to boo.swift built with the hooks above (once per run), or None."""
-    if _hooked:
-        return _hooked[0]
+def hooked_binary(opt="-Onone"):
+    """Path to boo.swift built with the hooks above (once per run and opt level), or None.
+
+    -Onone keeps the endless recursion of the overflow hook from becoming a loop."""
+    if opt in _hooked:
+        return _hooked[opt]
     src = open(SOURCE).read()
     write_at = re.search(r"^ *let n = write\(", src, re.M)
     screen_at = src.find("\nenterScreen()\n")
-    assert write_at and screen_at > 0 and "\nimport Foundation\n" in src, "hook points moved"
+    assert write_at and screen_at > 0 and "\nimport Foundation\n" in src \
+        and src.count(OWN_TTY) == 1, "hook points moved"
+    src = src.replace(OWN_TTY, "if !testFallback, let name = ttyname(STDOUT_FILENO) {")
     src = src[:write_at.start()] + HOOK_WRITE + src[write_at.start():]
     screen_at = src.find("\nenterScreen()\n") + len("\nenterScreen()\n")
     src = src[:screen_at] + HOOK_SCREEN + src[screen_at:]
@@ -665,13 +702,12 @@ def hooked_binary():
     tmp = tempfile.mkdtemp(prefix="boo-test-")
     path = os.path.join(tmp, "main.swift")
     open(path, "w").write(src)
-    # -Onone keeps the endless recursion from being turned into a loop
-    r = subprocess.run(["swiftc", "-Onone", "-swift-version", "5", path, "-o",
+    r = subprocess.run(["swiftc", opt, "-swift-version", "5", path, "-o",
                         os.path.join(tmp, "boo-hooked")], capture_output=True, text=True)
     if r.returncode != 0:
         print(r.stderr[-2000:])
-    _hooked.append(os.path.join(tmp, "boo-hooked") if r.returncode == 0 else None)
-    return _hooked[0]
+    _hooked[opt] = os.path.join(tmp, "boo-hooked") if r.returncode == 0 else None
+    return _hooked[opt]
 
 
 def hooked(hook, **kw):
@@ -682,6 +718,10 @@ def hooked(hook, **kw):
 
 @test
 def signal_before_write():
+    if FALLBACK:
+        # stdout blocks, so the write waits until the terminal reads again: the race stays
+        print("  skip signal just before a blocked write: not handled on the fallback path")
+        return
     b = hooked("race", hold=True)
     if not b:
         return
@@ -750,10 +790,18 @@ def crash_while_stopped():
 
 
 def main():
-    global BIN
+    global BIN, FALLBACK
     if len(sys.argv) < 2:
         sys.exit(__doc__.strip())
-    BIN = os.path.abspath(sys.argv[1])
+    if sys.argv[1] == "--fallback":
+        FALLBACK = True
+        ENV["BOO_TEST_FALLBACK"] = "1"
+        BIN = hooked_binary("-O")
+        if not BIN:
+            sys.exit("the hooked build of boo.swift doesn't compile")
+        print(f"fallback path: {os.path.basename(SOURCE)} built with hooks, writing to stdout")
+    else:
+        BIN = os.path.abspath(sys.argv[1])
     filters = sys.argv[2:]
     for fn in TESTS:
         if filters and not any(f in fn.__name__ for f in filters):

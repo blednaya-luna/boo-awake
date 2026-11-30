@@ -684,7 +684,9 @@ nonisolated(unsafe) var suspendFlag: sig_atomic_t = 0
 nonisolated(unsafe) var wakeRead: Int32 = -1
 nonisolated(unsafe) var wakeWrite: Int32 = -1
 // The terminal opened again for boo alone. O_NONBLOCK on stdout would be shared with the
-// shell and stay set if boo were killed; on this one it is boo's own. stdout if that fails.
+// shell and stay set if boo were killed; on this one it is boo's own. stdout if that fails
+// (say the tty belongs to another user); write() can block there, and a signal that comes
+// just before it still waits until the terminal reads again.
 nonisolated(unsafe) var screenFd: Int32 = STDOUT_FILENO
 
 func wakeUp() {
