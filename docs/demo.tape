@@ -2,9 +2,9 @@
 #
 #   docs/make-demo.sh
 #
-# Timeline (boo 9s): the head turns to the side, the face changes from o o to ^ ^
-# at 6 s, the timer ends at 9 s and the ghost falls asleep with z z Z.
-# make-demo.sh then crossfades the end into the start so the GIF loops cleanly.
+# One full round (boo 23s): o o turns its head, ^ ^ at 6 s, > < with the open mouth at 12 s,
+# heart eyes at 18 s, the timer ends at 23 s and the ghost falls asleep with z z Z.
+# make-demo.sh cuts about two seconds of each face out of it and joins them through black.
 # Window is 100 x 40 cells.
 
 Output docs/demo-raw.mp4
@@ -18,12 +18,12 @@ Set Framerate 25
 
 # Start boo off camera so the recording opens on the ghost, not on a shell prompt.
 Hide
-Type "boo 9s"
+Type "boo 23s"
 Enter
 Sleep 500ms
 Show
 
-Sleep 13.2s
+Sleep 27.5s
 
 Hide
 Type "q"
