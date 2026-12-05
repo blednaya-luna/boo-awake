@@ -1,7 +1,5 @@
 # boo
 
-**English** · [Русский](README.ru.md)
-
 ![boo: an ASCII ghost turns its head, changes its face and falls asleep when the timer ends](docs/demo.gif)
 
 A tiny ghost that keeps your Mac awake.
