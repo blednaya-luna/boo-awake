@@ -126,8 +126,13 @@ terminal cell on every frame.
 ### Faces
 
 Every 6 seconds the ghost switches between four faces: `o o` (small oval eyes and an
-"o" mouth, with blinking), `^ ^`, `> <` and heart eyes. The last three smile and blush
-lightly.
+"o" mouth, with blinking), `^ ^` with a smile, `> <` with an open mouth and heart eyes
+with a small "o". The last three blush lightly.
+
+A row of a terminal is tall next to these details, so they are shaped to survive it as the
+ghost moves: the smile and the `^` arcs bend over more than one row, the hearts keep their
+notch, the open mouth and the "o" are filled, and from 80×24 up no mouth slips between two
+rows and vanishes.
 
 Some faces were tried and dropped because they looked odd in motion at terminal
 resolution: surprised, winks (`o ^`, `o -`), closed eyes `- -` (kept only for the sleeping

@@ -70,6 +70,7 @@ let MIN_FEATURE_SQUEEZE = 0.22
 let EYES = (longitude: 0.42, v: -0.24)
 let MOUTH_V = 0.2
 let BLUSH = (longitude: 0.66, v: 0.0, width: 0.12, height: 0.06)
+let SLEEP_SMILE_SPARE = 0.02          // the sleeping smile is at least a row tall, plus this
 
 // Edges
 let EDGE_SOFTNESS = 2.4               // divided by the ghost width: a bit over one cell
@@ -202,16 +203,19 @@ let FRAME_BUFFER_CAPACITY = 1 << 20
 
 /// An eye at local coordinates; `blink` is how open the eyes are (1 = open). Not every eye blinks.
 typealias Eye = (_ lu: Double, _ lv: Double, _ blink: Double) -> Double
-/// A mouth at local coordinates; `t` is the time, for mouths that move.
-typealias Mouth = (_ lu: Double, _ lv: Double, _ t: Double) -> Double
+/// A mouth at local coordinates; `t` is the time, for mouths that move; `row` is the height
+/// of one terminal row in the same units, for mouths that must not get thinner than a row
+/// can show.
+typealias Mouth = (_ lu: Double, _ lv: Double, _ t: Double, _ row: Double) -> Double
 
 func eyeOval(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {
     return ellD(lu, lv, 0, 0, 0.1, max(0.02, 0.15 * blink))
 }
 
 func eyeHappy(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {
-    let d = 0.035 - abs(hypot(lu, lv - 0.08) - 0.12)
-    return min(d, 0.02 - lv)
+    // a nearly half-round arc: shallower ones flatten to one row as the ghost moves
+    let d = 0.035 - abs(hypot(lu, lv - 0.04) - 0.105)
+    return min(d, 0.05 - lv)
 }
 
 func eyeGt(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {
@@ -228,22 +232,38 @@ func eyeClosed(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {
 }
 
 func eyeHeart(_ lu: Double, _ lv: Double, _ blink: Double) -> Double {
-    let c = max(0.08 - hypot(lu + 0.068, lv + 0.04), 0.08 - hypot(lu - 0.068, lv + 0.04))
+    // the lobes overlap only a little, so the notch between them survives the grid
+    let c = max(0.075 - hypot(lu + 0.073, lv + 0.045), 0.075 - hypot(lu - 0.073, lv + 0.045))
     let tri = min((0.15 - lv) * 0.72 - abs(lu) * 0.7, lv + 0.04)
     return max(c, tri)
 }
 
-func mouthO(_ lu: Double, _ lv: Double, _ t: Double) -> Double {
-    return ellD(lu, lv, 0, 0, 0.08, 0.05 + 0.02 * sin(t * 2.0))
+func mouthO(_ lu: Double, _ lv: Double, _ t: Double, _ row: Double) -> Double {
+    // pulses, but never below the height that still shows at 80x24
+    return ellD(lu, lv, 0, 0, 0.08, max(0.06, 0.05 + 0.02 * sin(t * 2.0)))
 }
 
-func mouthSmile(_ lu: Double, _ lv: Double, _ t: Double) -> Double {
-    let d = 0.03 - abs(hypot(lu, lv + 0.1) - 0.13)
-    return min(d, lv + 0.01)
+/// The same "o", holding still: a pulse reads as jitter next to heart eyes.
+func mouthStillO(_ lu: Double, _ lv: Double, _ t: Double, _ row: Double) -> Double {
+    return ellD(lu, lv, 0, 0, 0.08, 0.06)
 }
 
-func mouthSmallSmile(_ lu: Double, _ lv: Double, _ t: Double) -> Double {
-    let d = 0.028 - abs(hypot(lu, lv + 0.06) - 0.09)
+/// An open mouth: a filled half ellipse, flat on top. Filled shapes hold up in motion.
+func mouthD(_ lu: Double, _ lv: Double, _ t: Double, _ row: Double) -> Double {
+    return min(ellD(lu, lv, 0, -0.04, 0.1, 0.22), lv + 0.04)
+}
+
+func mouthSmile(_ lu: Double, _ lv: Double, _ t: Double, _ row: Double) -> Double {
+    // a nearly half-round arc, like the ^ eyes
+    let d = 0.03 - abs(hypot(lu, lv + 0.035) - 0.095)
+    return min(d, lv + 0.025)
+}
+
+func mouthSmallSmile(_ lu: Double, _ lv: Double, _ t: Double, _ row: Double) -> Double {
+    // Asleep the ghost barely moves, so a stroke shorter than a row can sit between two rows
+    // for good. Thicken it until the smile, 0.035 from the cut to the bottom of the arc,
+    // is taller than a row.
+    let d = max(0.028, row + SLEEP_SMILE_SPARE - 0.035) - abs(hypot(lu, lv + 0.06) - 0.09)
     return min(d, lv + 0.005)
 }
 
@@ -257,8 +277,8 @@ struct Face {
 let FACES: [Face] = [
     Face(leftEye: eyeOval, rightEye: eyeOval, mouth: mouthO, blush: 0.0),
     Face(leftEye: eyeHappy, rightEye: eyeHappy, mouth: mouthSmile, blush: 0.5),
-    Face(leftEye: eyeGt, rightEye: eyeLt, mouth: mouthSmile, blush: 0.5),
-    Face(leftEye: eyeHeart, rightEye: eyeHeart, mouth: mouthSmile, blush: 0.5),
+    Face(leftEye: eyeGt, rightEye: eyeLt, mouth: mouthD, blush: 0.5),
+    Face(leftEye: eyeHeart, rightEye: eyeHeart, mouth: mouthStillO, blush: 0.5),
 ]
 let SLEEP_FACE = Face(leftEye: eyeClosed, rightEye: eyeClosed, mouth: mouthSmallSmile, blush: 0.0)
 
@@ -272,12 +292,12 @@ let SLEEP_FACE = Face(leftEye: eyeClosed, rightEye: eyeClosed, mouth: mouthSmall
 }
 
 func face(_ u: Double, _ v: Double, _ t: Double, _ blink: Double, _ theta: Double,
-          _ f: Face) -> (holes: Double, pink: Double) {
+          _ row: Double, _ f: Face) -> (holes: Double, pink: Double) {
     let l = feature(u, v, -EYES.longitude, EYES.v, theta)
     let r = feature(u, v, EYES.longitude, EYES.v, theta)
     let m = feature(u, v, 0.0, MOUTH_V, theta)
     let holes = FACE_SCALE * max(f.leftEye(l.0, l.1, blink), f.rightEye(r.0, r.1, blink),
-                                 f.mouth(m.0, m.1, t))
+                                 f.mouth(m.0, m.1, t, row))
     var pink = 0.0
     if f.blush > 0 {
         let c1 = feature(u, v, -BLUSH.longitude, BLUSH.v, theta)
@@ -300,16 +320,17 @@ func face(_ u: Double, _ v: Double, _ t: Double, _ blink: Double, _ theta: Doubl
     return min(r - abs(ub), bottom - v)
 }
 
-/// Holes are nil this far outside the body: there is no face to cut out.
-func ghost(_ u: Double, _ v: Double, _ t: Double, _ p: Pose) -> (body: Double, holes: Double?,
-                                                                   pink: Double) {
+/// Holes are nil this far outside the body: there is no face to cut out. `row` is the
+/// height of one terminal row in v units.
+func ghost(_ u: Double, _ v: Double, _ t: Double, _ p: Pose,
+           _ row: Double) -> (body: Double, holes: Double?, pink: Double) {
     let body = bodyD(u, v, t, p.theta)
     if body < -FACE_REACH {
         return (body, nil, 0.0)
     }
-    let a = face(u, v, t, p.blink, p.theta, p.faceA)
+    let a = face(u, v, t, p.blink, p.theta, row / FACE_SCALE, p.faceA)
     if p.mix > 0 {
-        let b = face(u, v, t, p.blink, p.theta, p.faceB)
+        let b = face(u, v, t, p.blink, p.theta, row / FACE_SCALE, p.faceB)
         return (body, a.holes + (b.holes - a.holes) * p.mix, a.pink + (b.pink - a.pink) * p.mix)
     }
     return (body, a.holes, a.pink)
@@ -532,7 +553,7 @@ func render(_ buf: inout [UInt8], _ cols: Int, _ rows: Int, _ t: Double, _ dt: D
                 if x >= ox - OUTLINE_SEARCH.cols && x <= ox + gw + OUTLINE_SEARCH.cols
                     && y >= oy - OUTLINE_SEARCH.rows && y <= oy + gh + OUTLINE_SEARCH.rows {
                     let u = (Double(x - ox) / dgw * 2 - 1) * U_EXTENT - p.sway
-                    let g = ghost(u, v, t, p)
+                    let g = ghost(u, v, t, p, cv)
                     var cov = smooth(-aa * 0.5, aa, g.body)
                     if let holes = g.holes {
                         cov *= 1.0 - smooth(-aa * 0.5, aa * HOLE_EDGE_SCALE, holes)
