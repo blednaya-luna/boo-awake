@@ -50,7 +50,8 @@ python3 -I tests/frames.py --write           # store new hashes after a change m
                                              # look different
 ```
 
-`frames.txt` holds the hashes of v0.1.0. Run it before committing anything that touches
+`frames.txt` holds the hashes of the 0.1.2 faces (v0.1.0 and v0.1.1 drew the same
+frames as each other). Run it before committing anything that touches
 the rendering, and use `--write` only when the frames are meant to change. It relies on
 `render()`, `Star`, `ColorMode` and the star constants, and on everything `render()` needs
 being above the Main section; if those change, change `frames.swift` with them.
